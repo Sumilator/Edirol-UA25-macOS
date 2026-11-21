@@ -193,9 +193,8 @@ bool SendPassThru(const DeviceSummary& dev, int selector, bool enable, std::stri
 // ---------------------------------------------------------------------------
 struct Xfer {
     NSMutableData* data = nil;
-    IOUSBHostIsochronousFrame fr[1];
-    uint64_t frame = 0;
-    uint32_t frames = 0;    // audio frames carried (output) — for stats
+    std::vector<IOUSBHostIsochronousFrame> fr;   // one entry per 1 ms USB frame
+    uint64_t frame = 0;                          // first USB frame of this transfer
 };
 
 struct Engine::Impl {
@@ -206,7 +205,7 @@ struct Engine::Impl {
     Callbacks cb;
     Options opt;
     ConfigInfo cfg;
-    uint32_t rate = 0, mpOut = 0, mpIn = 0;
+    uint32_t rate = 0, mpOut = 0, mpIn = 0, kOut = 1, kIn = 1;
     bool implicitFb = false;
     std::atomic<bool> running{false};
     std::atomic<bool> stopping{false};
@@ -221,33 +220,32 @@ struct Engine::Impl {
     std::vector<float> tmp;
     Stats st;
 
-    // Host time of the start of USB frame f, measured *now* against the controller's
-    // frame counter (closed loop: no drift between the USB and host clocks). The reading
-    // is taken at an unknown point inside the current frame (0..1 ms), so it carries
-    // up to 1 ms of uniform jitter; ClockEstimator's phase loop averages that out.
-    double hostOfFrame(uint64_t f) {
+    // Read the controller's frame counter now. Host time of the start of USB frame f is
+    // t - (fn - f + 0.5) * tpf: closed loop, so no drift between the USB and host clocks.
+    // The reading lands somewhere inside the current frame (0..1 ms of uniform jitter);
+    // ClockEstimator's phase loop averages that out.
+    void readFrameClock(uint64_t& fn, double& t) {
         IOUSBHostObject* o = ifIn ?: ifOut;
-        IOUSBHostTime t = 0;
-        uint64_t fn = [o frameNumberWithTime:&t];
-        return (double)t - ((double)(int64_t)(fn - f) + 0.5) * tpf;
+        IOUSBHostTime ht = 0;
+        fn = [o frameNumberWithTime:&ht];
+        t = (double)ht;
     }
-
-    uint64_t currentFrame() {
-        IOUSBHostObject* o = ifIn ?: ifOut;
-        return [o frameNumberWithTime:nullptr];
-    }
+    double hostOfFrame(uint64_t f, uint64_t fn, double t) const { return t - ((double)(int64_t)(fn - f) + 0.5) * tpf; }
+    uint64_t currentFrame() { uint64_t fn; double t; readFrameClock(fn, t); return fn; }
+    // Earliest frame a new transfer can safely be scheduled on.
+    uint64_t safeStartFrame(uint32_t k) { return currentFrame() + 2 + k / 2; }
 
     // --- capture ---------------------------------------------------------
     void submitIn(size_t idx) {
         Xfer& x = inX[idx];
         for (int tries = 0; tries < 3; ++tries) {
             x.frame = nextInFrame;
-            x.fr[0].status = kIOReturnInvalid; x.fr[0].requestCount = mpIn; x.fr[0].completeCount = 0; x.fr[0].timeStamp = 0;
+            for (auto& f : x.fr) { f.status = kIOReturnInvalid; f.requestCount = mpIn; f.completeCount = 0; f.timeStamp = 0; }
             NSError* e = nil;
             pending++;
-            BOOL ok = [pIn enqueueIORequestWithData:x.data frameList:x.fr frameListCount:1 firstFrameNumber:x.frame error:&e
+            BOOL ok = [pIn enqueueIORequestWithData:x.data frameList:x.fr.data() frameListCount:x.fr.size() firstFrameNumber:x.frame error:&e
                                  completionHandler:^(IOReturn status, IOUSBHostIsochronousFrame frameList[]) { (void)frameList; this->onIn(idx, status); }];
-            if (ok) { nextInFrame++; return; }
+            if (ok) { nextInFrame += kIn; return; }
             pending--;
             resyncIn();
         }
@@ -255,47 +253,55 @@ struct Engine::Impl {
         if (cb.event) cb.event("capture: could not enqueue transfer");
     }
     void resyncIn() {
-        uint64_t now = currentFrame() + 2;
+        uint64_t now = safeStartFrame(kIn);
         if (now > nextInFrame) {
-            uint64_t gap = now - nextInFrame;
+            uint64_t fn; double t; readFrameClock(fn, t);
             // keep the timeline continuous: account the skipped frames as silence
-            for (uint64_t g = 0; g < gap; ++g) {
+            for (uint64_t f = nextInFrame; f < now; ++f) {
                 uint32_t c = nomIn.next();
                 std::fill(tmp.begin(), tmp.begin() + c * 2, 0.f);
-                if (cb.clock) cb.clock(posIn, (uint64_t)hostOfFrame(nextInFrame + g));
+                if (cb.clock) cb.clock(posIn, (uint64_t)hostOfFrame(f, fn, t));
                 if (cb.input) cb.input(tmp.data(), c, posIn);
                 if (implicitFb) fb.push((uint16_t)c);
                 posIn += c;
             }
+            st.skippedFrames += now - nextInFrame;
             nextInFrame = now;
         }
         st.resyncs++;
-        if (cb.event) cb.event("capture: resynchronised to current USB frame");
+        if (cb.event) cb.event("capture: transfer was late; resynchronised");
     }
     void onIn(size_t idx, IOReturn status) {
         if (stopping) { if (--pending == 0) dispatch_semaphore_signal(drained); return; }
         pending--;
         Xfer& x = inX[idx];
-        IOReturn fs = x.fr[0].status;
-        uint32_t bytes = x.fr[0].completeCount;
-        uint32_t c = bytes / kBytesPerFrame;
-        bool bad = (status != kIOReturnSuccess && status != kIOReturnUnderrun) ||
-                   (fs != kIOReturnSuccess && fs != kIOReturnUnderrun);
-        if (bad || c == 0 || c > mpIn / kBytesPerFrame) {
-            st.inErrors++;
-            c = nomIn.next();
-            std::fill(tmp.begin(), tmp.begin() + c * 2, 0.f);
-        } else {
-            nomIn.next();   // keep nominal phase in step
-            S24ToFloat((const uint8_t*)x.data.mutableBytes, tmp.data(), (size_t)c * 2);
+        uint64_t fn; double t; readFrameClock(fn, t);
+        const uint8_t* base = (const uint8_t*)x.data.mutableBytes;
+        for (uint32_t i = 0; i < kIn; ++i) {
+            const IOUSBHostIsochronousFrame& f = x.fr[i];
+            uint32_t c = f.completeCount / kBytesPerFrame;
+            bool bad = (f.status != kIOReturnSuccess && f.status != kIOReturnUnderrun);
+            if (bad || c == 0 || c > mpIn / kBytesPerFrame) {
+                st.inErrors++;
+                if (st.firstInError == 0) st.firstInError = (uint32_t)f.status;
+                c = nomIn.next();
+                std::fill(tmp.begin(), tmp.begin() + c * 2, 0.f);
+            } else {
+                nomIn.next();   // keep nominal phase in step
+                S24ToFloat(base + (size_t)i * mpIn, tmp.data(), (size_t)c * 2);   // frame i data at i * requestCount
+            }
+            st.inPackets++; st.inFrames += c; st.lastInCount = c;
+            if (c < st.minInCount) st.minInCount = c;
+            if (c > st.maxInCount) st.maxInCount = c;
+            if (cb.clock) cb.clock(posIn, (uint64_t)hostOfFrame(x.frame + i, fn, t));
+            if (cb.input) cb.input(tmp.data(), c, posIn);
+            if (implicitFb && pOut) fb.push((uint16_t)c);
+            posIn += c;
         }
-        st.inPackets++; st.inFrames += c; st.lastInCount = c;
-        if (c < st.minInCount) st.minInCount = c;
-        if (c > st.maxInCount) st.maxInCount = c;
-        if (cb.clock) cb.clock(posIn, (uint64_t)hostOfFrame(x.frame));
-        if (cb.input) cb.input(tmp.data(), c, posIn);
-        if (implicitFb && pOut) fb.push((uint16_t)c);
-        posIn += c;
+        // slack: how many frames ahead of the bus our queue still is (min over the run)
+        int64_t slack = (int64_t)nextInFrame - (int64_t)fn;
+        if (slack < st.minInSlack) st.minInSlack = slack;
+        (void)status;
         submitIn(idx);
     }
 
@@ -309,36 +315,42 @@ struct Engine::Impl {
         }
         return nomOut.next();
     }
-    void fillOut(Xfer& x) {
-        uint32_t n = nextOutCount();
+    void fillOut(Xfer& x, uint64_t firstFrame) {
+        uint8_t* dst = (uint8_t*)x.data.mutableBytes;
         uint32_t maxF = mpOut / kBytesPerFrame;
-        if (n > maxF) n = maxF;
-        if (cb.output) cb.output(tmp.data(), n, posOut); else std::fill(tmp.begin(), tmp.begin() + n * 2, 0.f);
-        FloatToS24(tmp.data(), (uint8_t*)x.data.mutableBytes, (size_t)n * 2);
-        x.fr[0].status = kIOReturnInvalid; x.fr[0].requestCount = n * kBytesPerFrame; x.fr[0].completeCount = 0; x.fr[0].timeStamp = 0;
-        x.frames = n;
-        if (!pIn && cb.clock) cb.clock(posOut, (uint64_t)hostOfFrame(nextOutFrame));   // play-only: clock from playback
-        posOut += n;
-        st.outFrames += n;
+        uint64_t fn = 0; double t = 0;
+        if (!pIn && cb.clock) readFrameClock(fn, t);
+        for (uint32_t i = 0; i < kOut; ++i) {
+            uint32_t n = std::min(nextOutCount(), maxF);
+            if (cb.output) cb.output(tmp.data(), n, posOut); else std::fill(tmp.begin(), tmp.begin() + n * 2, 0.f);
+            FloatToS24(tmp.data(), dst, (size_t)n * 2);
+            dst += n * kBytesPerFrame;                 // playback data is packed by requestCount
+            IOUSBHostIsochronousFrame& f = x.fr[i];
+            f.status = kIOReturnInvalid; f.requestCount = n * kBytesPerFrame; f.completeCount = 0; f.timeStamp = 0;
+            if (!pIn && cb.clock) cb.clock(posOut, (uint64_t)hostOfFrame(firstFrame + i, fn, t));   // play-only: clock from playback
+            posOut += n;
+            st.outFrames += n;
+        }
     }
-    void submitOut(size_t idx, bool refill) {
+    void submitOut(size_t idx) {
         Xfer& x = outX[idx];
-        if (refill) fillOut(x);
+        fillOut(x, nextOutFrame);
         for (int tries = 0; tries < 3; ++tries) {
             x.frame = nextOutFrame;
             NSError* e = nil;
             pending++;
-            BOOL ok = [pOut enqueueIORequestWithData:x.data frameList:x.fr frameListCount:1 firstFrameNumber:x.frame error:&e
+            BOOL ok = [pOut enqueueIORequestWithData:x.data frameList:x.fr.data() frameListCount:x.fr.size() firstFrameNumber:x.frame error:&e
                                   completionHandler:^(IOReturn status, IOUSBHostIsochronousFrame frameList[]) { (void)frameList; this->onOut(idx, status); }];
-            if (ok) { nextOutFrame++; return; }
+            if (ok) { nextOutFrame += kOut; return; }
             pending--;
-            uint64_t now = currentFrame() + 2;
+            uint64_t now = safeStartFrame(kOut);
             if (now > nextOutFrame) {
                 for (uint64_t f = nextOutFrame; f < now; ++f) { uint32_t c = nomOut.next(); posOut += c; }  // skipped frames
+                st.skippedFrames += now - nextOutFrame;
                 nextOutFrame = now;
             }
             st.resyncs++;
-            if (cb.event) cb.event("playback: resynchronised to current USB frame");
+            if (cb.event) cb.event("playback: transfer was late; resynchronised");
         }
         st.outErrors++;
         if (cb.event) cb.event("playback: could not enqueue transfer");
@@ -346,9 +358,14 @@ struct Engine::Impl {
     void onOut(size_t idx, IOReturn status) {
         if (stopping) { if (--pending == 0) dispatch_semaphore_signal(drained); return; }
         pending--;
-        if (status != kIOReturnSuccess || outX[idx].fr[0].status != kIOReturnSuccess) st.outErrors++;
-        st.outPackets++;
-        submitOut(idx, true);
+        for (auto& f : outX[idx].fr) {
+            if (f.status != kIOReturnSuccess) { st.outErrors++; if (st.firstOutError == 0) st.firstOutError = (uint32_t)f.status; }
+            st.outPackets++;
+        }
+        int64_t slack = (int64_t)nextOutFrame - (int64_t)currentFrame();
+        if (slack < st.minOutSlack) st.minOutSlack = slack;
+        (void)status;
+        submitOut(idx);
     }
 };
 
@@ -407,20 +424,31 @@ bool Engine::Start(const DeviceSummary& dev, const ConfigInfo& cfg, const Option
     m.nomOut.reset(m.rate); m.nomIn.reset(m.rate); m.fb.clear();
 
     IOUSBHostObject* clk = m.ifIn ?: m.ifOut;
-    m.outX.assign(wantOut ? std::max<uint32_t>(2, opt.outQueueMs) : 0, Xfer{});
-    m.inX.assign(wantIn ? std::max<uint32_t>(2, opt.inQueueMs) : 0, Xfer{});
-    for (auto& x : m.outX) { x.data = [clk ioDataWithCapacity:m.mpOut error:&e]; if (!x.data) return fail(ErrStr(e, "ioData playback")); memset(x.data.mutableBytes, 0, m.mpOut); }
-    for (auto& x : m.inX)  { x.data = [clk ioDataWithCapacity:m.mpIn error:&e];  if (!x.data) return fail(ErrStr(e, "ioData capture")); }
+    m.kOut = std::max<uint32_t>(1, opt.outFramesPerXfer);
+    m.kIn  = std::max<uint32_t>(1, opt.inFramesPerXfer);
+    m.outX.assign(wantOut ? std::max<uint32_t>(2, opt.outXfers) : 0, Xfer{});
+    m.inX.assign(wantIn ? std::max<uint32_t>(2, opt.inXfers) : 0, Xfer{});
+    for (auto& x : m.outX) {
+        x.fr.assign(m.kOut, IOUSBHostIsochronousFrame{});
+        x.data = [clk ioDataWithCapacity:(NSUInteger)m.mpOut * m.kOut error:&e];
+        if (!x.data) return fail(ErrStr(e, "ioData playback"));
+        memset(x.data.mutableBytes, 0, (size_t)m.mpOut * m.kOut);
+    }
+    for (auto& x : m.inX) {
+        x.fr.assign(m.kIn, IOUSBHostIsochronousFrame{});
+        x.data = [clk ioDataWithCapacity:(NSUInteger)m.mpIn * m.kIn error:&e];
+        if (!x.data) return fail(ErrStr(e, "ioData capture"));
+    }
 
     m.running = true;
     __block bool ok = true;
     dispatch_sync(m.q, ^{
-        uint64_t f0 = [clk frameNumberWithTime:nullptr] + 4;   // first frame both directions start on
+        uint64_t f0 = [clk frameNumberWithTime:nullptr] + 4 + std::max(m.kOut, m.kIn);   // first frame both directions start on
         m.tpf = HostTicksPerSecond() / 1000.0;
         m.nextOutFrame = m.nextInFrame = f0;
         m.posOut = m.posIn = 0;
         // Linux sets QUIRK_FLAG_PLAYBACK_FIRST for Roland implicit-feedback devices.
-        for (size_t i = 0; i < m.outX.size(); ++i) m.submitOut(i, true);
+        for (size_t i = 0; i < m.outX.size(); ++i) m.submitOut(i);
         for (size_t i = 0; i < m.inX.size(); ++i)  m.submitIn(i);
         if (m.st.inErrors || m.st.outErrors) ok = false;
     });

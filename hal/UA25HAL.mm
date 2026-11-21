@@ -40,7 +40,7 @@ struct Settings {
     int bufferIndex = kDefaultBufferIndex, recMargin = kDefaultRecMargin, recTiming = kDefaultRecTiming;
     bool thruL = false, thruR = false;
 };
-struct Timing { UInt32 outSafety = 0, inSafety = 0, outLatency = 0, inLatency = 0, outQueueMs = 4; };
+struct Timing { UInt32 outSafety = 0, inSafety = 0, outLatency = 0, inLatency = 0, outK = 2, outN = 5, inK = 4, inN = 4; };
 
 struct State {
     AudioServerPlugInHostRef host = nullptr;
@@ -78,9 +78,12 @@ static Timing ComputeTiming(UInt32 rate, const Settings& s) {
     Timing t;
     double msF = rate / 1000.0;
     int idx = std::min(std::max(s.bufferIndex, 0), kNumBufferSteps - 1);
-    t.outQueueMs = 2 + (UInt32)std::ceil(kBufferStepMs[idx]);          // playback transfers in flight
-    t.outSafety  = (UInt32)std::ceil((t.outQueueMs + 1) * msF);       // HAL must write before we read
-    t.inSafety   = (UInt32)std::ceil((2 + std::max(0, s.recMargin)) * msF);
+    // Playback: 2 ms transfers, 3 + step/2 queued (step 1 ms -> 8 ms queue, 4 ms -> 10, 15 ms -> 22).
+    t.outK = 2; t.outN = 3 + (UInt32)std::ceil(kBufferStepMs[idx] / 2.0);
+    t.outSafety  = (UInt32)std::ceil((t.outK * t.outN + 1) * msF);    // HAL must write before we read
+    // Capture: 4 ms transfers; data for a frame arrives up to one transfer later.
+    t.inK = 4; t.inN = 4;
+    t.inSafety   = (UInt32)std::ceil((t.inK + 2 + std::max(0, s.recMargin)) * msF);
     t.outLatency = RolandOutputHwLatency(rate);
     t.inLatency  = (UInt32)std::max(0, RolandInputHwLatency(rate) - s.recTiming);
     return t;
@@ -571,8 +574,8 @@ static OSStatus StartIO(AudioServerPlugInDriverRef, AudioObjectID obj, UInt32) {
     G->gotFirstClock = false;
 
     Engine::Options opt;
-    opt.outQueueMs = G->timing.outQueueMs;
-    opt.inQueueMs = 4;
+    opt.outFramesPerXfer = G->timing.outK; opt.outXfers = G->timing.outN;
+    opt.inFramesPerXfer = G->timing.inK;   opt.inXfers = G->timing.inN;
     Engine::Callbacks cb;
     cb.clock = [](uint64_t pos, uint64_t host) {
         double s = (double)pos + kTimelineOffset;
@@ -602,7 +605,7 @@ static OSStatus StartIO(AudioServerPlugInDriverRef, AudioObjectID obj, UInt32) {
         return kAudioHardwareNotRunningError;
     }
     os_log(Log(), "IO started: %u Hz, out queue %u ms, safety out %u in %u, latency out %u in %u",
-           G->rate, G->timing.outQueueMs, G->timing.outSafety, G->timing.inSafety, G->timing.outLatency, G->timing.inLatency);
+           G->rate, G->timing.outK * G->timing.outN, G->timing.outSafety, G->timing.inSafety, G->timing.outLatency, G->timing.inLatency);
     Changed(kObjDevice, {A(kAudioDevicePropertyDeviceIsRunning)});
     return 0;
 }

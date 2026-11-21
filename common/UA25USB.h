@@ -58,8 +58,11 @@ public:
         std::function<void(const std::string& msg)> event;
     };
     struct Options {
-        uint32_t outQueueMs   = 4;    // playback transfers in flight (1 ms each) -> sets output safety offset
-        uint32_t inQueueMs    = 4;    // capture transfers in flight
+        // Transfers are outFramesPerXfer x 1 ms; outXfers of them stay queued.
+        // Playback queue depth (ms) = outFramesPerXfer * outXfers -> sets the output safety offset.
+        uint32_t outFramesPerXfer = 4, outXfers = 4;   // 16 ms playback queue
+        uint32_t inFramesPerXfer  = 8, inXfers  = 4;   // capture: latency cost is one transfer (8 ms)
+        uint32_t outQueueMs() const { return outFramesPerXfer * outXfers; }
         // Playback packet sizing. Auto: Roland's nominal pattern when the playback endpoint is
         // adaptive (the UA-25's is), implicit feedback (mirror capture sizes) when it is async.
         enum class Sizing { Auto, Nominal, Implicit } sizing = Sizing::Auto;
@@ -69,6 +72,9 @@ public:
         uint64_t inFrames = 0, outFrames = 0, inPackets = 0, outPackets = 0;
         uint64_t inErrors = 0, outErrors = 0, resyncs = 0, fbUnderruns = 0;
         uint32_t lastInCount = 0, minInCount = 0xFFFF, maxInCount = 0;
+        uint64_t skippedFrames = 0;
+        int64_t  minInSlack = INT64_MAX, minOutSlack = INT64_MAX;   // frames our queue stayed ahead of the bus
+        uint32_t firstInError = 0, firstOutError = 0;               // first per-frame IOReturn seen
     };
 
     Engine();
