@@ -1,0 +1,103 @@
+// UA25USB.h — macOS user-space USB access to the UA-25 (advanced mode) via IOUSBHost.
+// Plain C++ interface (Objective-C++ implementation in UA25USB.mm) so it can be
+// used from the HAL plug-in, the CoreMIDI driver and the command line tool.
+#pragma once
+#include "ua25_core.h"
+#include <IOKit/IOKitLib.h>
+#include <functional>
+#include <memory>
+#include <string>
+
+namespace ua25 {
+
+struct DeviceSummary {
+    io_service_t service = 0;     // retained; caller releases with IOObjectRelease
+    uint64_t     registryID = 0;
+    uint32_t     locationID = 0;
+    uint16_t     productID = 0, bcdDevice = 0;
+    uint8_t      deviceClass = 0;
+    std::string  product, serial;
+};
+
+// Find the first UA-25. productID: kProductAdvanced (default) or kProductCompliant.
+bool FindDevice(DeviceSummary& out, uint16_t productID = kProductAdvanced);
+
+// Open the device briefly; if it is unconfigured, SET_CONFIGURATION(1).
+// Also returns the parsed configuration descriptor and its raw bytes.
+// Never re-configures an already configured device (that would tear down
+// interfaces other processes, e.g. MIDIServer, may have open).
+bool EnsureConfigured(const DeviceSummary& dev, ConfigInfo* info, std::vector<uint8_t>* rawConfig,
+                      bool* didConfigure, std::string* err);
+
+// Locate the IOUSBHostInterface nub for interface number `ifNum` of this device
+// (waits up to timeoutMs for it to appear after configuration). Retained.
+io_service_t FindInterface(const DeviceSummary& dev, uint8_t ifNum, int timeoutMs = 2000);
+
+// Vendor request 0x40/0x02 (input pass-through). Uses an open interface of the
+// running engine if available, else opens interface `fallbackIf` briefly.
+bool SendPassThru(const DeviceSummary& dev, int selector, bool enable, std::string* err, uint8_t fallbackIf = 0);
+
+// Mach absolute time helpers
+uint64_t HostNow();
+double   HostTicksPerSecond();
+
+// ---------------------------------------------------------------------------
+// Isochronous audio engine (both directions, 1 ms packets).
+// All callbacks run on one private high-priority serial dispatch queue.
+// ---------------------------------------------------------------------------
+class Engine {
+public:
+    struct Callbacks {
+        // Captured audio, interleaved float stereo, starting at timeline sample `pos`.
+        std::function<void(const float* data, uint32_t frames, uint64_t pos)> input;
+        // Fill `frames` of interleaved float stereo for timeline sample `pos`.
+        std::function<void(float* data, uint32_t frames, uint64_t pos)> output;
+        // One observation per USB frame: timeline sample at frame start <-> host time.
+        std::function<void(uint64_t pos, uint64_t hostTime)> clock;
+        // Something went wrong (stream will try to recover by itself).
+        std::function<void(const std::string& msg)> event;
+    };
+    struct Options {
+        uint32_t outQueueMs   = 4;    // playback transfers in flight (1 ms each) -> sets output safety offset
+        uint32_t inQueueMs    = 4;    // capture transfers in flight
+        bool     implicitFeedback = true;  // mirror capture packet sizes on playback (Linux style)
+        bool     enableOutput = true, enableInput = true;
+    };
+    struct Stats {
+        uint64_t inFrames = 0, outFrames = 0, inPackets = 0, outPackets = 0;
+        uint64_t inErrors = 0, outErrors = 0, resyncs = 0, fbUnderruns = 0;
+        uint32_t lastInCount = 0, minInCount = 0xFFFF, maxInCount = 0;
+    };
+
+    Engine();
+    ~Engine();
+    bool Start(const DeviceSummary& dev, const ConfigInfo& cfg, const Options& opt, const Callbacks& cb, std::string* err);
+    void Stop();
+    bool IsRunning() const;
+    Stats GetStats() const;
+    uint32_t SampleRate() const;
+    // Send a vendor request through the engine's open interface (when running).
+    bool SendVendorRequest(uint8_t bRequest, uint16_t wValue, uint16_t wIndex, std::string* err);
+private:
+    struct Impl;
+    std::unique_ptr<Impl> d;
+};
+
+// ---------------------------------------------------------------------------
+// MIDI port (interface 2, bulk). Callbacks on a private serial queue.
+// ---------------------------------------------------------------------------
+class MidiPort {
+public:
+    MidiPort();
+    ~MidiPort();
+    bool Open(const DeviceSummary& dev, const ConfigInfo& cfg,
+              std::function<void(const uint8_t* bytes, size_t n, uint64_t hostTime)> rx, std::string* err);
+    void Close();
+    bool IsOpen() const;
+    bool Send(const uint8_t* bytes, size_t n, std::string* err);   // raw MIDI bytes
+private:
+    struct Impl;
+    std::unique_ptr<Impl> d;
+};
+
+} // namespace ua25

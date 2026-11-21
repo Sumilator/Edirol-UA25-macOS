@@ -1,0 +1,144 @@
+# UA25-Native
+
+A native (Apple Silicon and Intel) macOS driver for the **Roland/EDIROL UA-25 in ADVANCE
+mode**: 24-bit, 44.1/48/96 kHz, MIDI, hardware input pass-through, and Roland's
+"Driver Settings" (buffer size, recording margin, recording timing). It does what
+Roland's abandoned 2013 OS X 10.9 driver did, rebuilt on current, supported macOS
+APIs. Nothing runs in the kernel.
+
+| Roland 1.0.1 (dead) | UA25-Native |
+|---|---|
+| `RDUSB0074Dev.kext` (IOAudioFamily + IOUSBFamily, x86_64) | `UA25.driver` — CoreAudio **AudioServerPlugIn** (user space, inside coreaudiod) using **IOUSBHost** isochronous pipes |
+| `RDUSB0074Midi.plugin` + kext user client | `UA25MIDI.plugin` — CoreMIDI driver using IOUSBHost bulk pipes |
+| `RDUSB0074Pref.prefPane` + `RDUSB0074Setupd` StartupItem | `ua25ctl` — same settings, stored by coreaudiod; **changes apply immediately** (no app restart) |
+| — | `ua25tool` — bench tool that drives the hardware directly, for verification and calibration |
+
+All binaries are universal (arm64 + x86_64) and need macOS 11 or later. No kext, no
+reduced security, no SIP changes.
+
+How the protocol was recovered, with every constant traced to Roland's binaries:
+[`docs/PROTOCOL.md`](docs/PROTOCOL.md).
+
+## Status — read this first
+
+This code has been **syntax-checked against the macOS 11.3 SDK headers for arm64 and
+x86_64**, and the platform-independent core (descriptor parser, S24 conversion, Roland's
+packet scheduler, clock estimator, USB-MIDI codec) has unit tests that pass. It has **not
+yet been built with Xcode, or run against a UA-25**. Expect to fix small things on the
+first real build. The bring-up order below is designed so each assumption is tested on
+its own before the next layer goes on top.
+
+## Build
+
+```sh
+xcode-select --install          # if needed
+make                            # -> build/UA25.driver, UA25MIDI.plugin, ua25tool, ua25ctl
+make test                       # core unit tests
+```
+
+Binaries are ad-hoc signed, which is enough for local use on Apple Silicon. To sign with
+your own identity: `make SIGN="Apple Development: you@example.com (TEAMID)"`.
+
+## Bring-up on the bench (do these in order)
+
+The UA-25 must be in **ADVANCE** mode (switch on, then replug). With ADVANCE off it shows
+up as 0582:0073, which macOS already supports (16-bit / 44.1 kHz, no MIDI).
+
+1. **Descriptors and configuration:** `build/ua25tool info`
+   - It should report `0582:0074`, playback IF0 / capture IF1 with an iso endpoint each,
+     the rate read from the FORMAT_TYPE descriptor, and MIDI IF2 with two bulk endpoints.
+   - Note whether it says it had to send SET_CONFIGURATION. That tells us whether macOS
+     leaves this vendor-class device unconfigured.
+   - Please send me the raw descriptor dump. It confirms the parser against the real
+     device.
+2. **Streaming and clock:** `build/ua25tool stats 30`
+   - Capture packet counts should sit at 44/45 (44.1 k), 48 (48 k) or 96 (96 k), with no
+     errors or resyncs, and the measured rate within about ±50 ppm of nominal.
+   - Run it once more with `--nominal` (Roland's packet sizing instead of implicit
+     feedback) and compare.
+3. **Playback:** `build/ua25tool tone 10 1000 -20`. You should hear a clean 1 kHz tone on
+   both outputs. On the HP 8903A this is the place to check THD+N and level, before
+   CoreAudio is involved at all.
+4. **Capture:** `build/ua25tool record test.wav 10`, then inspect the 24-bit file.
+5. **Round-trip latency:** loop OUTPUT → INPUT with a cable, then run
+   `build/ua25tool loopback`. It prints the measured round trip next to Roland's latency
+   model, and the Recording Timing value that would align them.
+6. **Pass-through (vendor request 0x40/0x02):**
+   `build/ua25tool thru both on` / `... off`, with a source on the inputs. This confirms
+   the "pass-through = hardware monitoring" reading of Roland's control. If the request
+   fails through the interface, the tool retries through the device object and says
+   which one worked.
+7. **MIDI:** `build/ua25tool midi-monitor`, and `build/ua25tool midi-send 90 3c 64` then
+   `... 80 3c 00`.
+
+Then install the drivers: `sudo make install`. This restarts coreaudiod and the MIDI
+server.
+
+8. In **Audio MIDI Setup**, the device appears as **"UA-25 44.1kHz"** (named after the
+   rate switch, like Roland's). Play and record through it. Watch the log while you do:
+   `log stream --predicate 'subsystem == "com.sumilator.ua25"'`
+9. Run `ua25ctl` to show the settings and live stream counters (errors, resyncs, clock
+   jumps).
+
+`ua25tool` and the installed driver both need exclusive use of the interfaces. Quit
+audio apps, or `sudo make uninstall`, before using the tool once the driver is installed.
+
+## Driver settings (`ua25ctl`)
+
+| Command | Roland panel item | Range (default) |
+|---|---|---|
+| `ua25ctl buffer 0-8` or `ua25ctl buffer 5.5ms` | Audio Buffer Size | 1, 1.5, 2, 3, **4**, 5.5, 7, 10, 15 ms |
+| `ua25ctl margin N` | Recording Margin | 0–64 (**2**) |
+| `ua25ctl timing N` | Recording Timing | −999…+999 samples (**0**) |
+| `ua25ctl thru left/right/both on/off` | (Audio MIDI Setup "Thru" in Roland's driver) | off |
+| `ua25ctl defaults` | Default button | |
+
+The output volume and mute are software controls, as in Roland's driver, so the Mac's
+volume keys work.
+
+## How it works (short)
+
+- **Device discovery:** an IOKit notification on 0582:0074. If the device is unconfigured,
+  the driver sends SET_CONFIGURATION(1), but never reconfigures a device that's already
+  configured, because other processes may have its interfaces open.
+- **Streaming:** IF0 and IF1 at alt 1, one 1 ms packet per transfer, playback started
+  first. Playback packet sizes **mirror the capture packet sizes** (implicit feedback, as
+  in Linux). Until capture data arrives, the driver uses **Roland's nominal pattern**
+  (44 ×9 + 45 per 10 ms at 44.1 k).
+- **Timing:** each capture packet gives a (sample position, host time) pair. The host
+  time comes from the controller's frame counter on every packet, so it can't drift
+  against the USB clock. A phase-locked estimator turns those pairs into CoreAudio zero
+  timestamps (period 16384 frames). In tests the phase error stays under about 130 µs
+  with 1 ms of reading jitter and the two clocks 80 ppm apart.
+- **Latency reporting:** Roland's calibrated converter delays (`m_usecHd`) plus the
+  driver's own queue depth. Recording Margin and Timing act as they did in Roland's
+  driver, and `ua25tool loopback` measures the real figure.
+- **MIDI:** IF2 alt 1, bulk endpoints, standard USB-MIDI 1.0 4-byte event packets.
+
+## Layout
+
+```
+common/ua25_core.h     platform-independent: descriptors, S24, scheduler, clock, USB-MIDI
+common/UA25USB.*       IOUSBHost: discovery, configuration, isochronous engine, MIDI port
+hal/                   CoreAudio AudioServerPlugIn (UA25.driver)
+midi/                  CoreMIDI driver (UA25MIDI.plugin)
+tool/ua25tool.mm       bench/diagnostic tool
+ctl/ua25ctl.cpp        driver settings CLI
+tests/core_tests.cpp   unit tests (run anywhere)
+docs/PROTOCOL.md       reverse-engineering notes
+```
+
+## Known limits / to do
+
+- There's no settings GUI yet; `ua25ctl` covers everything Roland's prefpane did.
+- Sleep/wake: the driver stops cleanly when the device disappears and republishes it when
+  it comes back. Mid-stream sleep is untested; Roland's readme said to replug.
+- At 96 kHz Roland's code also handles a play-only or record-only descriptor set
+  ("96kHz PLAY / REC"). This driver does too (it publishes only the streams that exist),
+  but that path is untested.
+
+## Credits
+
+Protocol facts were cross-checked against the Linux `snd-usb-audio` UA-25 quirk
+(Clemens Ladisch et al.). Roland's driver binaries are not included here and no Roland
+code is reproduced.

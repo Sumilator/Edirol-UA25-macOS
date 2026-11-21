@@ -1,0 +1,535 @@
+// UA25USB.mm — IOUSBHost implementation of device discovery, configuration,
+// isochronous audio streaming and bulk MIDI for the Roland UA-25 (advanced mode).
+#import <Foundation/Foundation.h>
+#import <IOUSBHost/IOUSBHost.h>
+#include "UA25USB.h"
+#include <mach/mach_time.h>
+#include <atomic>
+#include <mutex>
+#include <vector>
+#include <unistd.h>
+
+namespace ua25 {
+
+// ---------------------------------------------------------------------------
+// small helpers
+// ---------------------------------------------------------------------------
+uint64_t HostNow() { return mach_absolute_time(); }
+double HostTicksPerSecond() {
+    static double tps = [] { mach_timebase_info_data_t tb; mach_timebase_info(&tb); return 1e9 * (double)tb.denom / (double)tb.numer; }();
+    return tps;
+}
+static std::string ErrStr(NSError* e, const char* what) {
+    std::string s = what;
+    if (e) { s += ": "; s += e.localizedDescription.UTF8String ?: "?"; s += " (0x"; char b[16]; snprintf(b, sizeof b, "%08x", (unsigned)e.code); s += b; s += ")"; }
+    return s;
+}
+static uint32_t RegU32(io_registry_entry_t e, const char* key) {
+    uint32_t v = 0;
+    CFStringRef k = CFStringCreateWithCString(nullptr, key, kCFStringEncodingUTF8);
+    CFTypeRef t = IORegistryEntryCreateCFProperty(e, k, kCFAllocatorDefault, 0);
+    CFRelease(k);
+    if (t) { if (CFGetTypeID(t) == CFNumberGetTypeID()) CFNumberGetValue((CFNumberRef)t, kCFNumberSInt32Type, &v); CFRelease(t); }
+    return v;
+}
+static std::string RegStr(io_registry_entry_t e, const char* key) {
+    std::string out;
+    CFStringRef k = CFStringCreateWithCString(nullptr, key, kCFStringEncodingUTF8);
+    CFTypeRef t = IORegistryEntryCreateCFProperty(e, k, kCFAllocatorDefault, 0);
+    CFRelease(k);
+    if (t) {
+        if (CFGetTypeID(t) == CFStringGetTypeID()) { char b[256]; if (CFStringGetCString((CFStringRef)t, b, sizeof b, kCFStringEncodingUTF8)) out = b; }
+        CFRelease(t);
+    }
+    return out;
+}
+static void DictSetU32(CFMutableDictionaryRef d, const char* key, uint32_t v) {
+    CFStringRef k = CFStringCreateWithCString(nullptr, key, kCFStringEncodingUTF8);
+    CFNumberRef n = CFNumberCreate(nullptr, kCFNumberSInt32Type, &v);
+    CFDictionarySetValue(d, k, n); CFRelease(k); CFRelease(n);
+}
+
+// ---------------------------------------------------------------------------
+// discovery / configuration
+// ---------------------------------------------------------------------------
+bool FindDevice(DeviceSummary& out, uint16_t productID) {
+    CFMutableDictionaryRef m = IOServiceMatching("IOUSBHostDevice");
+    DictSetU32(m, "idVendor", kVendorID);
+    DictSetU32(m, "idProduct", productID);
+    io_iterator_t it = 0;
+    if (IOServiceGetMatchingServices(MACH_PORT_NULL, m, &it) != KERN_SUCCESS) return false;  // consumes m
+    io_service_t s = IOIteratorNext(it);
+    IOObjectRelease(it);
+    if (!s) return false;
+    out = DeviceSummary{};
+    out.service = s;
+    IORegistryEntryGetRegistryEntryID(s, &out.registryID);
+    out.locationID  = RegU32(s, "locationID");
+    out.productID   = (uint16_t)RegU32(s, "idProduct");
+    out.bcdDevice   = (uint16_t)RegU32(s, "bcdDevice");
+    out.deviceClass = (uint8_t)RegU32(s, "bDeviceClass");
+    out.product     = RegStr(s, "USB Product Name");
+    out.serial      = RegStr(s, "USB Serial Number");
+    return true;
+}
+
+bool EnsureConfigured(const DeviceSummary& dev, ConfigInfo* info, std::vector<uint8_t>* raw, bool* didConfigure, std::string* err) {
+    if (didConfigure) *didConfigure = false;
+    IOUSBHostDevice* d = nil;
+    NSError* e = nil;
+    // The device user client is exclusive; another of our components may hold it briefly.
+    for (int attempt = 0; attempt < 20 && !d; ++attempt) {
+        IOObjectRetain(dev.service);
+        d = [[IOUSBHostDevice alloc] initWithIOService:dev.service options:IOUSBHostObjectInitOptionsNone queue:nil error:&e interestHandler:nil];
+        if (!d) { IOObjectRelease(dev.service); usleep(100 * 1000); }
+    }
+    if (!d) { if (err) *err = ErrStr(e, "open IOUSBHostDevice"); return false; }
+
+    const IOUSBConfigurationDescriptor* cd = d.configurationDescriptor;
+    if (!cd) {
+        if (![d configureWithValue:1 matchInterfaces:YES error:&e]) {
+            if (err) *err = ErrStr(e, "SET_CONFIGURATION(1)");
+            [d destroy];
+            return false;
+        }
+        if (didConfigure) *didConfigure = true;
+        cd = d.configurationDescriptor;
+    }
+    bool ok = true;
+    if (cd) {
+        const uint8_t* p = (const uint8_t*)cd;
+        size_t total = (size_t)(p[2] | (p[3] << 8));
+        if (raw) raw->assign(p, p + total);
+        if (info) ok = ParseConfig(p, total, *info);
+        if (!ok && err) *err = "configuration descriptor has no UA-25 audio interfaces";
+    } else {
+        ok = false;
+        if (err) *err = "no configuration descriptor after configure";
+    }
+    [d destroy];
+    return ok;
+}
+
+io_service_t FindInterface(const DeviceSummary& dev, uint8_t ifNum, int timeoutMs) {
+    for (int waited = 0; ; waited += 50) {
+        CFMutableDictionaryRef m = IOServiceMatching("IOUSBHostInterface");
+        DictSetU32(m, "idVendor", kVendorID);
+        DictSetU32(m, "idProduct", dev.productID ? dev.productID : kProductAdvanced);
+        DictSetU32(m, "bInterfaceNumber", ifNum);
+        io_iterator_t it = 0;
+        io_service_t found = 0;
+        if (IOServiceGetMatchingServices(MACH_PORT_NULL, m, &it) == KERN_SUCCESS) {
+            io_service_t s;
+            while ((s = IOIteratorNext(it))) {
+                io_registry_entry_t parent = 0;
+                uint64_t pid = 0;
+                if (IORegistryEntryGetParentEntry(s, kIOServicePlane, &parent) == KERN_SUCCESS) {
+                    IORegistryEntryGetRegistryEntryID(parent, &pid);
+                    IOObjectRelease(parent);
+                }
+                if (!found && (pid == dev.registryID || dev.registryID == 0)) found = s;
+                else IOObjectRelease(s);
+            }
+            IOObjectRelease(it);
+        }
+        if (found || waited >= timeoutMs) return found;
+        usleep(50 * 1000);
+    }
+}
+
+static IOUSBHostInterface* OpenInterface(const DeviceSummary& dev, uint8_t ifNum, dispatch_queue_t q, std::string* err) {
+    io_service_t s = FindInterface(dev, ifNum);
+    if (!s) { if (err) *err = "interface " + std::to_string(ifNum) + " not found (device not configured?)"; return nil; }
+    NSError* e = nil;
+    IOUSBHostInterface* i = [[IOUSBHostInterface alloc] initWithIOService:s options:IOUSBHostObjectInitOptionsNone queue:q error:&e interestHandler:nil];
+    if (!i) { IOObjectRelease(s); if (err) *err = ErrStr(e, ("open interface " + std::to_string(ifNum)).c_str()); }
+    return i;
+}
+
+bool SendPassThru(const DeviceSummary& dev, int selector, bool enable, std::string* err, uint8_t fallbackIf) {
+    IOUSBDeviceRequest req = { kReqTypeVendorOut, kReqPassThru, PassThruValue(selector, enable), 0, 0 };
+    NSError* e = nil;
+    std::string ierr;
+    IOUSBHostInterface* i = OpenInterface(dev, fallbackIf, nil, &ierr);
+    if (i) {
+        BOOL ok = [i sendDeviceRequest:req data:nil bytesTransferred:nil completionTimeout:1.0 error:&e];
+        [i destroy];
+        if (ok) return true;
+        ierr = ErrStr(e, "vendor request via interface");
+    }
+    // Fallback: through the device object (works when no other client owns it).
+    IOObjectRetain(dev.service);
+    IOUSBHostDevice* d = [[IOUSBHostDevice alloc] initWithIOService:dev.service options:IOUSBHostObjectInitOptionsNone queue:nil error:&e interestHandler:nil];
+    if (!d) { IOObjectRelease(dev.service); if (err) *err = ierr + "; " + ErrStr(e, "open device"); return false; }
+    BOOL ok = [d sendDeviceRequest:req data:nil bytesTransferred:nil completionTimeout:1.0 error:&e];
+    [d destroy];
+    if (!ok && err) *err = ierr + "; " + ErrStr(e, "vendor request via device");
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// Engine
+// ---------------------------------------------------------------------------
+struct Xfer {
+    NSMutableData* data = nil;
+    IOUSBHostIsochronousFrame fr[1];
+    uint64_t frame = 0;
+    uint32_t frames = 0;    // audio frames carried (output) — for stats
+};
+
+struct Engine::Impl {
+    dispatch_queue_t q = nil;
+    IOUSBHostInterface *ifOut = nil, *ifIn = nil;
+    IOUSBHostPipe *pOut = nil, *pIn = nil;
+    std::vector<Xfer> outX, inX;
+    Callbacks cb;
+    Options opt;
+    ConfigInfo cfg;
+    uint32_t rate = 0, mpOut = 0, mpIn = 0;
+    std::atomic<bool> running{false};
+    std::atomic<bool> stopping{false};
+    std::atomic<int> pending{0};
+    dispatch_semaphore_t drained = nil;
+
+    // timeline / scheduling (queue-confined)
+    uint64_t nextOutFrame = 0, nextInFrame = 0, posOut = 0, posIn = 0;
+    NominalScheduler nomOut, nomIn;
+    FeedbackFifo fb;
+    double tpf = 0;                 // nominal host ticks per 1 ms USB frame
+    std::vector<float> tmp;
+    Stats st;
+
+    // Host time of the start of USB frame f, measured *now* against the controller's
+    // frame counter (closed loop: no drift between the USB and host clocks). The reading
+    // is taken at an unknown point inside the current frame (0..1 ms), so it carries
+    // up to 1 ms of uniform jitter; ClockEstimator's phase loop averages that out.
+    double hostOfFrame(uint64_t f) {
+        IOUSBHostObject* o = ifIn ?: ifOut;
+        IOUSBHostTime t = 0;
+        uint64_t fn = [o frameNumberWithTime:&t];
+        return (double)t - ((double)(int64_t)(fn - f) + 0.5) * tpf;
+    }
+
+    uint64_t currentFrame() {
+        IOUSBHostObject* o = ifIn ?: ifOut;
+        return [o frameNumberWithTime:nullptr];
+    }
+
+    // --- capture ---------------------------------------------------------
+    void submitIn(size_t idx) {
+        Xfer& x = inX[idx];
+        for (int tries = 0; tries < 3; ++tries) {
+            x.frame = nextInFrame;
+            x.fr[0].status = kIOReturnInvalid; x.fr[0].requestCount = mpIn; x.fr[0].completeCount = 0; x.fr[0].timeStamp = 0;
+            NSError* e = nil;
+            pending++;
+            BOOL ok = [pIn enqueueIORequestWithData:x.data frameList:x.fr frameListCount:1 firstFrameNumber:x.frame error:&e
+                                 completionHandler:^(IOReturn status, IOUSBHostIsochronousFrame frameList[]) { (void)frameList; this->onIn(idx, status); }];
+            if (ok) { nextInFrame++; return; }
+            pending--;
+            resyncIn();
+        }
+        st.inErrors++;
+        if (cb.event) cb.event("capture: could not enqueue transfer");
+    }
+    void resyncIn() {
+        uint64_t now = currentFrame() + 2;
+        if (now > nextInFrame) {
+            uint64_t gap = now - nextInFrame;
+            // keep the timeline continuous: account the skipped frames as silence
+            for (uint64_t g = 0; g < gap; ++g) {
+                uint32_t c = nomIn.next();
+                std::fill(tmp.begin(), tmp.begin() + c * 2, 0.f);
+                if (cb.clock) cb.clock(posIn, (uint64_t)hostOfFrame(nextInFrame + g));
+                if (cb.input) cb.input(tmp.data(), c, posIn);
+                if (opt.implicitFeedback) fb.push((uint16_t)c);
+                posIn += c;
+            }
+            nextInFrame = now;
+        }
+        st.resyncs++;
+        if (cb.event) cb.event("capture: resynchronised to current USB frame");
+    }
+    void onIn(size_t idx, IOReturn status) {
+        if (stopping) { if (--pending == 0) dispatch_semaphore_signal(drained); return; }
+        pending--;
+        Xfer& x = inX[idx];
+        IOReturn fs = x.fr[0].status;
+        uint32_t bytes = x.fr[0].completeCount;
+        uint32_t c = bytes / kBytesPerFrame;
+        bool bad = (status != kIOReturnSuccess && status != kIOReturnUnderrun) ||
+                   (fs != kIOReturnSuccess && fs != kIOReturnUnderrun);
+        if (bad || c == 0 || c > mpIn / kBytesPerFrame) {
+            st.inErrors++;
+            c = nomIn.next();
+            std::fill(tmp.begin(), tmp.begin() + c * 2, 0.f);
+        } else {
+            nomIn.next();   // keep nominal phase in step
+            S24ToFloat((const uint8_t*)x.data.mutableBytes, tmp.data(), (size_t)c * 2);
+        }
+        st.inPackets++; st.inFrames += c; st.lastInCount = c;
+        if (c < st.minInCount) st.minInCount = c;
+        if (c > st.maxInCount) st.maxInCount = c;
+        if (cb.clock) cb.clock(posIn, (uint64_t)hostOfFrame(x.frame));
+        if (cb.input) cb.input(tmp.data(), c, posIn);
+        if (opt.implicitFeedback && pOut) fb.push((uint16_t)c);
+        posIn += c;
+        submitIn(idx);
+    }
+
+    // --- playback --------------------------------------------------------
+    uint32_t nextOutCount() {
+        uint16_t c = 0;
+        if (opt.implicitFeedback && pIn) {
+            while (fb.size() > 64) fb.pop(c);         // output fell far behind; drop stale sizes
+            if (fb.pop(c)) { nomOut.next(); return c; }
+            st.fbUnderruns++;
+        }
+        return nomOut.next();
+    }
+    void fillOut(Xfer& x) {
+        uint32_t n = nextOutCount();
+        uint32_t maxF = mpOut / kBytesPerFrame;
+        if (n > maxF) n = maxF;
+        if (cb.output) cb.output(tmp.data(), n, posOut); else std::fill(tmp.begin(), tmp.begin() + n * 2, 0.f);
+        FloatToS24(tmp.data(), (uint8_t*)x.data.mutableBytes, (size_t)n * 2);
+        x.fr[0].status = kIOReturnInvalid; x.fr[0].requestCount = n * kBytesPerFrame; x.fr[0].completeCount = 0; x.fr[0].timeStamp = 0;
+        x.frames = n;
+        if (!pIn && cb.clock) cb.clock(posOut, (uint64_t)hostOfFrame(nextOutFrame));   // play-only: clock from playback
+        posOut += n;
+        st.outFrames += n;
+    }
+    void submitOut(size_t idx, bool refill) {
+        Xfer& x = outX[idx];
+        if (refill) fillOut(x);
+        for (int tries = 0; tries < 3; ++tries) {
+            x.frame = nextOutFrame;
+            NSError* e = nil;
+            pending++;
+            BOOL ok = [pOut enqueueIORequestWithData:x.data frameList:x.fr frameListCount:1 firstFrameNumber:x.frame error:&e
+                                  completionHandler:^(IOReturn status, IOUSBHostIsochronousFrame frameList[]) { (void)frameList; this->onOut(idx, status); }];
+            if (ok) { nextOutFrame++; return; }
+            pending--;
+            uint64_t now = currentFrame() + 2;
+            if (now > nextOutFrame) {
+                for (uint64_t f = nextOutFrame; f < now; ++f) { uint32_t c = nomOut.next(); posOut += c; }  // skipped frames
+                nextOutFrame = now;
+            }
+            st.resyncs++;
+            if (cb.event) cb.event("playback: resynchronised to current USB frame");
+        }
+        st.outErrors++;
+        if (cb.event) cb.event("playback: could not enqueue transfer");
+    }
+    void onOut(size_t idx, IOReturn status) {
+        if (stopping) { if (--pending == 0) dispatch_semaphore_signal(drained); return; }
+        pending--;
+        if (status != kIOReturnSuccess || outX[idx].fr[0].status != kIOReturnSuccess) st.outErrors++;
+        st.outPackets++;
+        submitOut(idx, true);
+    }
+};
+
+Engine::Engine() : d(new Impl) {}
+Engine::~Engine() { Stop(); }
+bool Engine::IsRunning() const { return d->running; }
+uint32_t Engine::SampleRate() const { return d->rate; }
+
+Engine::Stats Engine::GetStats() const {
+    __block Stats s;
+    if (d->q) dispatch_sync(d->q, ^{ s = d->st; });
+    return s;
+}
+
+bool Engine::Start(const DeviceSummary& dev, const ConfigInfo& cfg, const Options& opt, const Callbacks& cb, std::string* err) {
+    if (d->running) return true;
+    Impl& m = *d;
+    m.cfg = cfg; m.opt = opt; m.cb = cb; m.st = Stats{};
+    m.rate = cfg.rate();
+    if (!m.rate) { if (err) *err = "unknown sample rate"; return false; }
+    if (!m.q) {
+        dispatch_queue_attr_t a = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
+        m.q = dispatch_queue_create("com.sumilator.ua25.usb", a);
+    }
+    m.drained = dispatch_semaphore_create(0);
+    m.stopping = false; m.pending = 0;
+
+    bool wantOut = opt.enableOutput && cfg.out.present;
+    bool wantIn  = opt.enableInput  && cfg.in.present;
+    if (!wantOut && !wantIn) { if (err) *err = "no audio interfaces to stream"; return false; }
+
+    NSError* e = nil;
+    auto fail = [&](const std::string& msg) { if (err) *err = msg; Stop(); return false; };
+    if (wantOut) {
+        m.ifOut = OpenInterface(dev, cfg.out.ifNum, m.q, err);
+        if (!m.ifOut) return fail(err ? *err : "open playback interface");
+        if (![m.ifOut selectAlternateSetting:cfg.out.alt error:&e]) return fail(ErrStr(e, "SET_INTERFACE playback alt 1"));
+        m.pOut = [m.ifOut copyPipeWithAddress:cfg.out.ep error:&e];
+        if (!m.pOut) return fail(ErrStr(e, "playback pipe"));
+        m.mpOut = cfg.out.maxPacket;
+    }
+    if (wantIn) {
+        m.ifIn = OpenInterface(dev, cfg.in.ifNum, m.q, err);
+        if (!m.ifIn) return fail(err ? *err : "open capture interface");
+        if (![m.ifIn selectAlternateSetting:cfg.in.alt error:&e]) return fail(ErrStr(e, "SET_INTERFACE capture alt 1"));
+        m.pIn = [m.ifIn copyPipeWithAddress:cfg.in.ep error:&e];
+        if (!m.pIn) return fail(ErrStr(e, "capture pipe"));
+        m.mpIn = cfg.in.maxPacket;
+    }
+    uint32_t maxFrames = std::max(m.mpOut, m.mpIn) / kBytesPerFrame + 2;
+    m.tmp.assign(maxFrames * 2, 0.f);
+    m.nomOut.reset(m.rate); m.nomIn.reset(m.rate); m.fb.clear();
+
+    IOUSBHostObject* clk = m.ifIn ?: m.ifOut;
+    m.outX.assign(wantOut ? std::max<uint32_t>(2, opt.outQueueMs) : 0, Xfer{});
+    m.inX.assign(wantIn ? std::max<uint32_t>(2, opt.inQueueMs) : 0, Xfer{});
+    for (auto& x : m.outX) { x.data = [clk ioDataWithCapacity:m.mpOut error:&e]; if (!x.data) return fail(ErrStr(e, "ioData playback")); memset(x.data.mutableBytes, 0, m.mpOut); }
+    for (auto& x : m.inX)  { x.data = [clk ioDataWithCapacity:m.mpIn error:&e];  if (!x.data) return fail(ErrStr(e, "ioData capture")); }
+
+    m.running = true;
+    __block bool ok = true;
+    dispatch_sync(m.q, ^{
+        uint64_t f0 = [clk frameNumberWithTime:nullptr] + 4;   // first frame both directions start on
+        m.tpf = HostTicksPerSecond() / 1000.0;
+        m.nextOutFrame = m.nextInFrame = f0;
+        m.posOut = m.posIn = 0;
+        // Linux sets QUIRK_FLAG_PLAYBACK_FIRST for Roland implicit-feedback devices.
+        for (size_t i = 0; i < m.outX.size(); ++i) m.submitOut(i, true);
+        for (size_t i = 0; i < m.inX.size(); ++i)  m.submitIn(i);
+        if (m.st.inErrors || m.st.outErrors) ok = false;
+    });
+    if (!ok) return fail("could not start isochronous streams");
+    return true;
+}
+
+void Engine::Stop() {
+    Impl& m = *d;
+    if (!m.ifOut && !m.ifIn) { m.running = false; return; }
+    m.stopping = true;
+    NSError* e = nil;
+    if (m.pOut) [m.pOut abortWithOption:IOUSBHostAbortOptionSynchronous error:&e];
+    if (m.pIn)  [m.pIn  abortWithOption:IOUSBHostAbortOptionSynchronous error:&e];
+    if (m.pending > 0) dispatch_semaphore_wait(m.drained, dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC));
+    if (m.q) dispatch_sync(m.q, ^{});
+    if (m.ifOut) { [m.ifOut selectAlternateSetting:0 error:&e]; [m.ifOut destroy]; }
+    if (m.ifIn)  { [m.ifIn  selectAlternateSetting:0 error:&e]; [m.ifIn destroy]; }
+    m.pOut = m.pIn = nil; m.ifOut = m.ifIn = nil;
+    m.outX.clear(); m.inX.clear();
+    m.running = false;
+}
+
+bool Engine::SendVendorRequest(uint8_t bRequest, uint16_t wValue, uint16_t wIndex, std::string* err) {
+    IOUSBHostInterface* i = d->ifOut ?: d->ifIn;
+    if (!i) { if (err) *err = "engine not running"; return false; }
+    IOUSBDeviceRequest req = { kReqTypeVendorOut, bRequest, wValue, wIndex, 0 };
+    NSError* e = nil;
+    BOOL ok = [i sendDeviceRequest:req data:nil bytesTransferred:nil completionTimeout:1.0 error:&e];
+    if (!ok && err) *err = ErrStr(e, "vendor request");
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// MidiPort
+// ---------------------------------------------------------------------------
+struct MidiPort::Impl {
+    dispatch_queue_t q = nil;
+    IOUSBHostInterface* iface = nil;
+    IOUSBHostPipe *pIn = nil, *pOut = nil;
+    std::vector<NSMutableData*> rxBufs;
+    NSMutableData* txBuf = nil;
+    uint32_t mpIn = 64, mpOut = 64;
+    std::function<void(const uint8_t*, size_t, uint64_t)> rx;
+    std::atomic<bool> closing{false};
+    std::mutex txLock;
+    UsbMidiEncoder enc;
+
+    void submitRx(size_t i) {
+        if (closing) return;
+        NSError* e = nil;
+        [pIn enqueueIORequestWithData:rxBufs[i] completionTimeout:0 error:&e
+                    completionHandler:^(IOReturn status, NSUInteger bytes) { this->onRx(i, status, bytes); }];
+    }
+    void onRx(size_t i, IOReturn status, NSUInteger bytes) {
+        if (closing) return;
+        uint64_t now = HostNow();
+        if (status == kIOReturnSuccess && bytes >= 4) {
+            uint8_t midi[256];
+            size_t n = UsbMidiDecode((const uint8_t*)rxBufs[i].mutableBytes, bytes, midi, sizeof midi);
+            if (n && rx) rx(midi, n, now);
+        } else if (status != kIOReturnSuccess && status != kIOReturnAborted) {
+            NSError* e = nil;
+            [pIn clearStallWithError:&e];
+        }
+        if (status != kIOReturnAborted) submitRx(i);
+    }
+};
+
+MidiPort::MidiPort() : d(new Impl) {}
+MidiPort::~MidiPort() { Close(); }
+bool MidiPort::IsOpen() const { return d->iface != nil; }
+
+bool MidiPort::Open(const DeviceSummary& dev, const ConfigInfo& cfg, std::function<void(const uint8_t*, size_t, uint64_t)> rx, std::string* err) {
+    if (d->iface) return true;
+    if (!cfg.midi.present) { if (err) *err = "no MIDI interface in configuration"; return false; }
+    if (!d->q) {
+        dispatch_queue_attr_t a = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
+        d->q = dispatch_queue_create("com.sumilator.ua25.midi", a);
+    }
+    d->closing = false;
+    d->rx = std::move(rx);
+    NSError* e = nil;
+    d->iface = OpenInterface(dev, cfg.midi.ifNum, d->q, err);
+    if (!d->iface) return false;
+    if (![d->iface selectAlternateSetting:cfg.midi.alt error:&e]) { if (err) *err = ErrStr(e, "SET_INTERFACE MIDI alt 1"); Close(); return false; }
+    d->pIn  = [d->iface copyPipeWithAddress:cfg.midi.epIn error:&e];
+    d->pOut = [d->iface copyPipeWithAddress:cfg.midi.epOut error:&e];
+    if (!d->pIn || !d->pOut) { if (err) *err = ErrStr(e, "MIDI pipes"); Close(); return false; }
+    d->mpIn = cfg.midi.mpIn ? cfg.midi.mpIn : 64;
+    d->mpOut = cfg.midi.mpOut ? cfg.midi.mpOut : 64;
+    d->rxBufs.clear();
+    for (int i = 0; i < 4; ++i) {
+        NSMutableData* b = [d->iface ioDataWithCapacity:d->mpIn error:&e];
+        if (!b) { if (err) *err = ErrStr(e, "MIDI ioData"); Close(); return false; }
+        b.length = d->mpIn;
+        d->rxBufs.push_back(b);
+    }
+    d->txBuf = [d->iface ioDataWithCapacity:d->mpOut error:&e];
+    d->enc.reset();
+    for (size_t i = 0; i < d->rxBufs.size(); ++i) d->submitRx(i);
+    return true;
+}
+
+void MidiPort::Close() {
+    if (!d->iface) return;
+    d->closing = true;
+    NSError* e = nil;
+    if (d->pIn)  [d->pIn abortWithOption:IOUSBHostAbortOptionSynchronous error:&e];
+    if (d->pOut) [d->pOut abortWithOption:IOUSBHostAbortOptionSynchronous error:&e];
+    if (d->q) dispatch_sync(d->q, ^{});
+    [d->iface selectAlternateSetting:0 error:&e];
+    [d->iface destroy];
+    d->iface = nil; d->pIn = d->pOut = nil; d->rxBufs.clear(); d->txBuf = nil;
+}
+
+bool MidiPort::Send(const uint8_t* bytes, size_t n, std::string* err) {
+    std::lock_guard<std::mutex> g(d->txLock);
+    if (!d->pOut || !d->txBuf) { if (err) *err = "MIDI not open"; return false; }
+    std::vector<uint8_t> pk(n * 4 + 16);
+    size_t len = d->enc.encode(bytes, n, pk.data(), pk.size());
+    size_t chunk = d->mpOut & ~3u;
+    for (size_t o = 0; o < len; o += chunk) {
+        size_t c = std::min(chunk, len - o);
+        d->txBuf.length = c;
+        memcpy(d->txBuf.mutableBytes, pk.data() + o, c);
+        NSError* e = nil;
+        NSUInteger done = 0;
+        if (![d->pOut sendIORequestWithData:d->txBuf bytesTransferred:&done completionTimeout:1.0 error:&e]) {
+            if (err) *err = ErrStr(e, "MIDI bulk out");
+            [d->pOut clearStallWithError:nil];
+            return false;
+        }
+    }
+    return true;
+}
+
+} // namespace ua25
