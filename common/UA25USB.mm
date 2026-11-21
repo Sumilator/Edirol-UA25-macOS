@@ -111,24 +111,17 @@ bool EnsureConfigured(const DeviceSummary& dev, ConfigInfo* info, std::vector<ui
 }
 
 io_service_t FindInterface(const DeviceSummary& dev, uint8_t ifNum, int timeoutMs) {
+    // Walk the device's own children in the IOService plane. (An IOServiceMatching search
+    // on idVendor/idProduct/bInterfaceNumber returns nothing: IOUSBHostFamily only accepts
+    // the USB Common-Class matching combinations, which also require bConfigurationValue.)
     for (int waited = 0; ; waited += 50) {
-        CFMutableDictionaryRef m = IOServiceMatching("IOUSBHostInterface");
-        DictSetU32(m, "idVendor", kVendorID);
-        DictSetU32(m, "idProduct", dev.productID ? dev.productID : kProductAdvanced);
-        DictSetU32(m, "bInterfaceNumber", ifNum);
-        io_iterator_t it = 0;
         io_service_t found = 0;
-        if (IOServiceGetMatchingServices(MACH_PORT_NULL, m, &it) == KERN_SUCCESS) {
-            io_service_t s;
-            while ((s = IOIteratorNext(it))) {
-                io_registry_entry_t parent = 0;
-                uint64_t pid = 0;
-                if (IORegistryEntryGetParentEntry(s, kIOServicePlane, &parent) == KERN_SUCCESS) {
-                    IORegistryEntryGetRegistryEntryID(parent, &pid);
-                    IOObjectRelease(parent);
-                }
-                if (!found && (pid == dev.registryID || dev.registryID == 0)) found = s;
-                else IOObjectRelease(s);
+        io_iterator_t it = 0;
+        if (dev.service && IORegistryEntryGetChildIterator(dev.service, kIOServicePlane, &it) == KERN_SUCCESS) {
+            io_service_t c;
+            while ((c = IOIteratorNext(it))) {
+                if (!found && IOObjectConformsTo(c, "IOUSBHostInterface") && RegU32(c, "bInterfaceNumber") == ifNum) found = c;
+                else IOObjectRelease(c);
             }
             IOObjectRelease(it);
         }
