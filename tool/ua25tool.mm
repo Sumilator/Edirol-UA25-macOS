@@ -12,7 +12,7 @@
 //   ua25tool midi-send <hex bytes...>  e.g.  ua25tool midi-send 90 3c 64
 // Options (before the command):  --nominal   force Roland's nominal packet sizes (default for the UA-25)
 //                                --implicit  force implicit feedback (mirror capture packet sizes)
-//                                --out K L   playback: K ms per transfer, kept L ms ahead of the bus (default 1 4)
+//                                --out K L   playback: K ms per transfer, kept L ms ahead of the bus (default 2 8)
 //                                --in  K N   capture:  K ms per transfer, N transfers queued (default 4 8)
 #import <Foundation/Foundation.h>
 #include "UA25USB.h"
@@ -126,8 +126,8 @@ static void PrintStats(Run& r, int sec) {
            sec, s.inPackets, s.minInCount == 0xFFFF ? 0 : s.minInCount, s.maxInCount, s.inErrors,
            s.outPackets, s.outErrors, s.resyncs, s.skippedFrames,
            s.minInSlack == INT64_MAX ? -1LL : (long long)s.minInSlack, s.minOutSlack == INT64_MAX ? -1LL : (long long)s.minOutSlack, rate);
-    printf("        completion late (max): in %lld ms  out %lld ms   playback pool exhausted %llu  RT thread %s, late wake-ups %llu\n",
-           (long long)s.maxInLateMs, (long long)s.maxOutLateMs, s.poolExhausted, s.rtThread ? "yes" : "NO", s.rtLateWakeups);
+    printf("        completion late (max): in %lld ms  out %lld ms   pool exhausted %llu  RT %s, late wake-ups %llu  max enqueue %.0f us, max feeder pass %.0f us\n",
+           (long long)s.maxInLateMs, (long long)s.maxOutLateMs, s.poolExhausted, s.rtThread ? "yes" : "NO", s.rtLateWakeups, s.maxEnqueueUs, s.maxTopUpUs);
     if (s.firstInError || s.firstOutError) printf("        first frame error: in 0x%08x  out 0x%08x\n", s.firstInError, s.firstOutError);
     FlushEvents(r);
 }

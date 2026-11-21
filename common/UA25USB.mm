@@ -366,8 +366,11 @@ struct Engine::Impl {
             x.busy.store(true, std::memory_order_release);
             outPending++;
             NSError* e = nil;
+            uint64_t t0 = mach_absolute_time();
             BOOL ok = [pOut enqueueIORequestWithData:x.data frameList:x.fr.data() frameListCount:x.fr.size() firstFrameNumber:x.frame error:&e
                                   completionHandler:^(IOReturn status, IOUSBHostIsochronousFrame frameList[]) { (void)frameList; this->onOut(idx, status); }];
+            double us = (double)(mach_absolute_time() - t0) / HostTicksPerSecond() * 1e6;
+            if (us > st.maxEnqueueUs) st.maxEnqueueUs = us;
             if (!ok) {
                 x.busy.store(false, std::memory_order_release);
                 outPending--;
@@ -401,7 +404,7 @@ struct Engine::Impl {
         thread_time_constraint_policy_data_t p;
         p.period = (uint32_t)(periodMs * ticksPerMs);
         p.computation = (uint32_t)(computeMs * ticksPerMs);
-        p.constraint = (uint32_t)(periodMs * ticksPerMs);
+        p.constraint = (uint32_t)(periodMs * ticksPerMs);   // finish within the period
         p.preemptible = 1;
         return thread_policy_set(pthread_mach_thread_np(pthread_self()), THREAD_TIME_CONSTRAINT_POLICY,
                                  (thread_policy_t)&p, THREAD_TIME_CONSTRAINT_POLICY_COUNT) == KERN_SUCCESS;
@@ -409,11 +412,16 @@ struct Engine::Impl {
     static void* RtMain(void* arg) {
         Impl* m = (Impl*)arg;
         pthread_setname_np("com.sumilator.ua25.playback");
-        m->st.rtThread = MakeRealtime(0.5, 0.1);
-        const uint64_t period = (uint64_t)(HostTicksPerSecond() / 2000.0);   // 0.5 ms
+        // 1 ms period, up to 0.5 ms of work: a kernel enqueue call can take a few hundred us,
+        // and a time-constraint thread that overruns its computation budget gets demoted.
+        m->st.rtThread = MakeRealtime(1.0, 0.5);
+        const uint64_t period = (uint64_t)(HostTicksPerSecond() / 1000.0);   // 1 ms
         uint64_t next = mach_absolute_time();
         while (m->rtRun.load(std::memory_order_acquire)) {
+            uint64_t a = mach_absolute_time();
             @autoreleasepool { m->topUpOutput(); }
+            double us = (double)(mach_absolute_time() - a) / HostTicksPerSecond() * 1e6;
+            if (us > m->st.maxTopUpUs) m->st.maxTopUpUs = us;
             next += period;
             uint64_t now = mach_absolute_time();
             if (now > next + period) { m->st.rtLateWakeups++; next = now; }

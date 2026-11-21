@@ -60,7 +60,7 @@ public:
     struct Options {
         // Playback is fed by a real-time thread that keeps transfers queued `outLeadMs` ahead of
         // the bus, independent of completion latency. Transfers are outFramesPerXfer x 1 ms.
-        uint32_t outFramesPerXfer = 1, outLeadMs = 4;
+        uint32_t outFramesPerXfer = 2, outLeadMs = 8;
         // Capture is completion-driven: inXfers transfers of inFramesPerXfer x 1 ms stay queued.
         uint32_t inFramesPerXfer  = 4, inXfers  = 8;
         uint32_t outQueueMs() const { return outLeadMs; }
@@ -78,6 +78,7 @@ public:
         uint32_t firstInError = 0, firstOutError = 0;               // first per-frame IOReturn seen
         int64_t  maxInLateMs = 0, maxOutLateMs = 0;  // worst completion delivery delay after a transfer's last frame
         uint64_t poolExhausted = 0, rtLateWakeups = 0; bool rtThread = false;
+        double   maxEnqueueUs = 0, maxTopUpUs = 0;     // worst kernel enqueue call / whole feeder pass
     };
 
     Engine();

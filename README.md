@@ -58,7 +58,7 @@ up as 0582:0073, which macOS already supports (16-bit / 44.1 kHz, no MIDI).
      nominal pattern) and compare.
    - `slack` is how many ms the queue stayed ahead of the bus at worst. Tune the queue with
      `--out K LEAD` (K ms per playback transfer, kept LEAD ms ahead by the real-time feeder;
-     default 1 4) and `--in K N` (capture: N transfers of K ms; default 4 8).
+     default 2 8) and `--in K N` (capture: N transfers of K ms; default 4 8).
      The smallest values that give zero resyncs over a few minutes set the CoreAudio
      driver's defaults.
 3. **Playback:** `build/ua25tool tone 10 1000 -20`. You should hear a clean 1 kHz tone on
