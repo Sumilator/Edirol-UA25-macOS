@@ -78,15 +78,16 @@ static Timing ComputeTiming(UInt32 rate, const Settings& s) {
     Timing t;
     double msF = rate / 1000.0;
     int idx = std::min(std::max(s.bufferIndex, 0), kNumBufferSteps - 1);
-    // Playback: 1 ms transfers fed by the RT thread, kept 2 + step ms ahead of the bus
-    // (step 1 ms -> 3 ms lead, 4 ms -> 6, 15 ms -> 17). We read the ring when a frame enters
-    // the lead window, so the HAL must have written it by then (+1 ms feeder granularity).
-    t.outK = 1; t.outLead = 2 + (UInt32)std::ceil(kBufferStepMs[idx]);
+    // Playback: 2 ms transfers fed by the RT thread, kept 4 + step ms ahead of the bus
+    // (step 1 ms -> 5 ms lead, default 4 ms -> 8, 15 ms -> 19). Measured on an M1 (v0.1.8):
+    // 8 ms lead gives zero errors with >= 6 ms worst-case slack. We read the ring when a frame
+    // enters the lead window, so the HAL must have written it by then (+1 ms feeder period).
+    t.outK = 2; t.outLead = 4 + (UInt32)std::ceil(kBufferStepMs[idx]);
     t.outSafety  = (UInt32)std::ceil((t.outLead + t.outK + 1) * msF);
-    // Capture: 4 ms transfers; data arrives one transfer later plus completion delivery delay.
-    // Recording Margin (Roland's term) is the user's extra allowance for that delay.
+    // Capture: 4 ms transfers. Data reaches us one transfer later plus completion delivery
+    // delay, measured up to ~12 ms on an M1. Recording Margin (Roland's term) adds to that.
     t.inK = 4; t.inN = 8;
-    t.inSafety   = (UInt32)std::ceil((t.inK + 4 + std::max(0, s.recMargin)) * msF);
+    t.inSafety   = (UInt32)std::ceil((t.inK + 10 + std::max(0, s.recMargin)) * msF);
     t.outLatency = RolandOutputHwLatency(rate);
     t.inLatency  = (UInt32)std::max(0, RolandInputHwLatency(rate) - s.recTiming);
     return t;

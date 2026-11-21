@@ -15,7 +15,7 @@
 
 namespace ua25 {
 
-constexpr const char* kVersion = "0.1.8";
+constexpr const char* kVersion = "0.1.9";
 
 // ---------------------------------------------------------------------------
 // Constants
