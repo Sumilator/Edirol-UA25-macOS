@@ -317,6 +317,7 @@ int main(int argc, char** argv) {
         const char* cmd = argv[i++];
         auto arg = [&](int k, const char* def) { return i + k < argc ? argv[i + k] : def; };
         setvbuf(stdout, nullptr, _IOLBF, 0);
+        printf("ua25tool %s\n", kVersion);
         if (!strcmp(cmd, "info")) return CmdInfo();
         if (!strcmp(cmd, "stats")) return CmdStats(r, atoi(arg(0, "10")));
         if (!strcmp(cmd, "tone")) return CmdTone(r, atoi(arg(0, "10")), atof(arg(1, "1000")), atof(arg(2, "-20")));
