@@ -128,6 +128,7 @@ static void PrintStats(Run& r, int sec) {
            s.minInSlack == INT64_MAX ? -1LL : (long long)s.minInSlack, s.minOutSlack == INT64_MAX ? -1LL : (long long)s.minOutSlack, rate);
     printf("        completion late (max): in %lld ms  out %lld ms   pool exhausted %llu  RT %s, late wake-ups %llu  max enqueue %.0f us, max feeder pass %.0f us\n",
            (long long)s.maxInLateMs, (long long)s.maxOutLateMs, s.poolExhausted, s.rtThread ? "yes" : "NO", s.rtLateWakeups, s.maxEnqueueUs, s.maxTopUpUs);
+    printf("        enqueue calls %llu: >1 ms %llu, >5 ms %llu\n", s.enqueueCalls, s.enqueueOver1ms, s.enqueueOver5ms);
     if (s.firstInError || s.firstOutError) printf("        first frame error: in 0x%08x  out 0x%08x\n", s.firstInError, s.firstOutError);
     FlushEvents(r);
 }

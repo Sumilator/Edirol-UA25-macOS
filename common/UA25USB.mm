@@ -204,7 +204,9 @@ struct Xfer {
 };
 
 struct Engine::Impl {
-    dispatch_queue_t q = nil;
+    dispatch_queue_t q = nil;        // capture interface: completions + all capture processing
+    dispatch_queue_t qOut = nil;     // playback interface only: its completions are bookkeeping, so
+                                     // enqueue calls from the RT feeder never wait behind capture work
     IOUSBHostInterface *ifOut = nil, *ifIn = nil;
     IOUSBHostPipe *pOut = nil, *pIn = nil;
     std::vector<Xfer> outX, inX;
@@ -371,6 +373,9 @@ struct Engine::Impl {
                                   completionHandler:^(IOReturn status, IOUSBHostIsochronousFrame frameList[]) { (void)frameList; this->onOut(idx, status); }];
             double us = (double)(mach_absolute_time() - t0) / HostTicksPerSecond() * 1e6;
             if (us > st.maxEnqueueUs) st.maxEnqueueUs = us;
+            st.enqueueCalls++;
+            if (us > 1000) st.enqueueOver1ms++;
+            if (us > 5000) st.enqueueOver5ms++;
             if (!ok) {
                 x.busy.store(false, std::memory_order_release);
                 outPending--;
@@ -451,7 +456,8 @@ bool Engine::Start(const DeviceSummary& dev, const ConfigInfo& cfg, const Option
     if (!m.rate) { if (err) *err = "unknown sample rate"; return false; }
     if (!m.q) {
         dispatch_queue_attr_t a = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
-        m.q = dispatch_queue_create("com.sumilator.ua25.usb", a);
+        m.q = dispatch_queue_create("com.sumilator.ua25.usb.capture", a);
+        m.qOut = dispatch_queue_create("com.sumilator.ua25.usb.playback", a);
     }
     m.drained = dispatch_semaphore_create(0);
     m.stopping = false; m.pending = 0;
@@ -466,7 +472,7 @@ bool Engine::Start(const DeviceSummary& dev, const ConfigInfo& cfg, const Option
     NSError* e = nil;
     auto fail = [&](const std::string& msg) { if (err) *err = msg; Stop(); return false; };
     if (wantOut) {
-        m.ifOut = OpenInterface(dev, cfg.out.ifNum, m.q, err);
+        m.ifOut = OpenInterface(dev, cfg.out.ifNum, m.qOut, err);
         if (!m.ifOut) return fail(err ? *err : "open playback interface");
         if (![m.ifOut selectAlternateSetting:cfg.out.alt error:&e]) return fail(ErrStr(e, "SET_INTERFACE playback alt 1"));
         m.pOut = [m.ifOut copyPipeWithAddress:cfg.out.ep error:&e];
@@ -538,6 +544,7 @@ void Engine::Stop() {
     if (m.pIn)  [m.pIn  abortWithOption:IOUSBHostAbortOptionSynchronous error:&e];
     if (m.pending > 0) dispatch_semaphore_wait(m.drained, dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC));
     if (m.q) dispatch_sync(m.q, ^{});
+    if (m.qOut) dispatch_sync(m.qOut, ^{});
     if (m.ifOut) { [m.ifOut selectAlternateSetting:0 error:&e]; [m.ifOut destroy]; }
     if (m.ifIn)  { [m.ifIn  selectAlternateSetting:0 error:&e]; [m.ifIn destroy]; }
     m.pOut = m.pIn = nil; m.ifOut = m.ifIn = nil;

@@ -79,6 +79,7 @@ public:
         int64_t  maxInLateMs = 0, maxOutLateMs = 0;  // worst completion delivery delay after a transfer's last frame
         uint64_t poolExhausted = 0, rtLateWakeups = 0; bool rtThread = false;
         double   maxEnqueueUs = 0, maxTopUpUs = 0;     // worst kernel enqueue call / whole feeder pass
+        uint64_t enqueueCalls = 0, enqueueOver1ms = 0, enqueueOver5ms = 0;
     };
 
     Engine();
