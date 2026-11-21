@@ -15,7 +15,7 @@
 
 namespace ua25 {
 
-constexpr const char* kVersion = "0.1.5";
+constexpr const char* kVersion = "0.1.6";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -182,14 +182,23 @@ struct NominalScheduler {
 };
 
 // Implicit-feedback FIFO: capture packet frame counts -> playback packet sizes.
-// Single producer / single consumer on the same serial queue (no atomics needed).
+// Lock-free single producer (capture completions) / single consumer (playback thread).
 struct FeedbackFifo {
     static constexpr uint32_t N = 512;
-    uint16_t v[N]; uint32_t r = 0, w = 0;
-    void clear() { r = w = 0; }
-    uint32_t size() const { return w - r; }
-    void push(uint16_t c) { if (size() >= N) r++; v[w++ % N] = c; }
-    bool pop(uint16_t& c) { if (r == w) return false; c = v[r++ % N]; return true; }
+    uint16_t v[N];
+    std::atomic<uint32_t> r{0}, w{0};
+    void clear() { r = 0; w = 0; }
+    uint32_t size() const { return w.load(std::memory_order_acquire) - r.load(std::memory_order_acquire); }
+    void push(uint16_t c) {                       // producer; drops the value if full
+        uint32_t ww = w.load(std::memory_order_relaxed);
+        if (ww - r.load(std::memory_order_acquire) >= N) return;
+        v[ww % N] = c; w.store(ww + 1, std::memory_order_release);
+    }
+    bool pop(uint16_t& c) {                       // consumer
+        uint32_t rr = r.load(std::memory_order_relaxed);
+        if (rr == w.load(std::memory_order_acquire)) return false;
+        c = v[rr % N]; r.store(rr + 1, std::memory_order_release); return true;
+    }
 };
 
 // ---------------------------------------------------------------------------

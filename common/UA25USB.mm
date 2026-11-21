@@ -8,6 +8,9 @@
 #include <mutex>
 #include <vector>
 #include <unistd.h>
+#include <pthread.h>
+#include <mach/mach.h>
+#include <mach/thread_policy.h>
 
 namespace ua25 {
 
@@ -195,6 +198,9 @@ struct Xfer {
     NSMutableData* data = nil;
     std::vector<IOUSBHostIsochronousFrame> fr;   // one entry per 1 ms USB frame
     uint64_t frame = 0;                          // first USB frame of this transfer
+    std::atomic<bool> busy{false};               // playback pool: owned by the controller
+    Xfer() = default;
+    Xfer(const Xfer&) {}                         // for vector sizing only (never copied while in use)
 };
 
 struct Engine::Impl {
@@ -298,6 +304,8 @@ struct Engine::Impl {
             if (implicitFb && pOut) fb.push((uint16_t)c);
             posIn += c;
         }
+        int64_t late = (int64_t)fn - (int64_t)(x.frame + kIn);
+        if (late > st.maxInLateMs) st.maxInLateMs = late;
         // slack: how many frames ahead of the bus our queue still is (min over the run)
         int64_t slack = (int64_t)nextInFrame - (int64_t)fn;
         if (slack < st.minInSlack) st.minInSlack = slack;
@@ -305,7 +313,11 @@ struct Engine::Impl {
         submitIn(idx);
     }
 
-    // --- playback --------------------------------------------------------
+    // --- playback: real-time feeder thread -------------------------------
+    pthread_t rt = nullptr;
+    std::atomic<bool> rtRun{false};
+    std::atomic<int> outPending{0};
+
     uint32_t nextOutCount() {
         uint16_t c = 0;
         if (implicitFb && pIn) {
@@ -315,11 +327,9 @@ struct Engine::Impl {
         }
         return nomOut.next();
     }
-    void fillOut(Xfer& x, uint64_t firstFrame) {
+    void fillOut(Xfer& x, uint64_t firstFrame, uint64_t fn, double t) {
         uint8_t* dst = (uint8_t*)x.data.mutableBytes;
         uint32_t maxF = mpOut / kBytesPerFrame;
-        uint64_t fn = 0; double t = 0;
-        if (!pIn && cb.clock) readFrameClock(fn, t);
         for (uint32_t i = 0; i < kOut; ++i) {
             uint32_t n = std::min(nextOutCount(), maxF);
             if (cb.output) cb.output(tmp.data(), n, posOut); else std::fill(tmp.begin(), tmp.begin() + n * 2, 0.f);
@@ -332,40 +342,84 @@ struct Engine::Impl {
             st.outFrames += n;
         }
     }
-    void submitOut(size_t idx) {
-        Xfer& x = outX[idx];
-        fillOut(x, nextOutFrame);
-        for (int tries = 0; tries < 3; ++tries) {
+    // Keep the playback queue `lead` frames ahead of the bus. Runs on the RT thread.
+    void topUpOutput() {
+        uint64_t fn; double t; readFrameClock(fn, t);
+        if (nextOutFrame < fn + 2) {                   // we fell behind the bus: skip ahead
+            uint64_t now = fn + 2;
+            for (uint64_t f = nextOutFrame; f < now; ++f) posOut += nomOut.next();
+            st.skippedFrames += now - nextOutFrame;
+            st.resyncs++;
+            nextOutFrame = now;
+            if (cb.event) cb.event("playback: feeder fell behind the bus; resynchronised");
+        }
+        int64_t slack = (int64_t)nextOutFrame - (int64_t)fn;
+        if (slack < st.minOutSlack) st.minOutSlack = slack;
+        uint64_t target = fn + opt.outLeadMs + kOut;
+        while (nextOutFrame < target) {
+            size_t idx = SIZE_MAX;
+            for (size_t i = 0; i < outX.size(); ++i) if (!outX[i].busy.load(std::memory_order_acquire)) { idx = i; break; }
+            if (idx == SIZE_MAX) { st.poolExhausted++; return; }
+            Xfer& x = outX[idx];
+            fillOut(x, nextOutFrame, fn, t);
             x.frame = nextOutFrame;
+            x.busy.store(true, std::memory_order_release);
+            outPending++;
             NSError* e = nil;
-            pending++;
             BOOL ok = [pOut enqueueIORequestWithData:x.data frameList:x.fr.data() frameListCount:x.fr.size() firstFrameNumber:x.frame error:&e
                                   completionHandler:^(IOReturn status, IOUSBHostIsochronousFrame frameList[]) { (void)frameList; this->onOut(idx, status); }];
-            if (ok) { nextOutFrame += kOut; return; }
-            pending--;
-            uint64_t now = safeStartFrame(kOut);
-            if (now > nextOutFrame) {
-                for (uint64_t f = nextOutFrame; f < now; ++f) { uint32_t c = nomOut.next(); posOut += c; }  // skipped frames
-                st.skippedFrames += now - nextOutFrame;
-                nextOutFrame = now;
+            if (!ok) {
+                x.busy.store(false, std::memory_order_release);
+                outPending--;
+                st.outErrors++;
+                if (st.firstOutError == 0) st.firstOutError = (uint32_t)(e ? e.code : kIOReturnError);
+                nextOutFrame = fn + 2 + kOut;           // try again from a safe frame next wake-up
+                st.resyncs++;
+                return;
             }
-            st.resyncs++;
-            if (cb.event) cb.event("playback: transfer was late; resynchronised");
+            nextOutFrame += kOut;
         }
-        st.outErrors++;
-        if (cb.event) cb.event("playback: could not enqueue transfer");
     }
-    void onOut(size_t idx, IOReturn status) {
-        if (stopping) { if (--pending == 0) dispatch_semaphore_signal(drained); return; }
-        pending--;
-        for (auto& f : outX[idx].fr) {
-            if (f.status != kIOReturnSuccess) { st.outErrors++; if (st.firstOutError == 0) st.firstOutError = (uint32_t)f.status; }
-            st.outPackets++;
+    void onOut(size_t idx, IOReturn status) {          // completion queue: only bookkeeping
+        Xfer& x = outX[idx];
+        if (!stopping) {
+            uint64_t fn = currentFrame();
+            int64_t late = (int64_t)fn - (int64_t)(x.frame + kOut);
+            if (late > st.maxOutLateMs) st.maxOutLateMs = late;
+            for (auto& f : x.fr) {
+                if (f.status != kIOReturnSuccess) { st.outErrors++; if (st.firstOutError == 0) st.firstOutError = (uint32_t)f.status; }
+                st.outPackets++;
+            }
         }
-        int64_t slack = (int64_t)nextOutFrame - (int64_t)currentFrame();
-        if (slack < st.minOutSlack) st.minOutSlack = slack;
         (void)status;
-        submitOut(idx);
+        x.busy.store(false, std::memory_order_release);
+        outPending--;
+    }
+    static bool MakeRealtime(double periodMs, double computeMs) {
+        mach_timebase_info_data_t tb; mach_timebase_info(&tb);
+        double ticksPerMs = 1e6 * (double)tb.denom / (double)tb.numer;
+        thread_time_constraint_policy_data_t p;
+        p.period = (uint32_t)(periodMs * ticksPerMs);
+        p.computation = (uint32_t)(computeMs * ticksPerMs);
+        p.constraint = (uint32_t)(periodMs * ticksPerMs);
+        p.preemptible = 1;
+        return thread_policy_set(pthread_mach_thread_np(pthread_self()), THREAD_TIME_CONSTRAINT_POLICY,
+                                 (thread_policy_t)&p, THREAD_TIME_CONSTRAINT_POLICY_COUNT) == KERN_SUCCESS;
+    }
+    static void* RtMain(void* arg) {
+        Impl* m = (Impl*)arg;
+        pthread_setname_np("com.sumilator.ua25.playback");
+        m->st.rtThread = MakeRealtime(0.5, 0.1);
+        const uint64_t period = (uint64_t)(HostTicksPerSecond() / 2000.0);   // 0.5 ms
+        uint64_t next = mach_absolute_time();
+        while (m->rtRun.load(std::memory_order_acquire)) {
+            @autoreleasepool { m->topUpOutput(); }
+            next += period;
+            uint64_t now = mach_absolute_time();
+            if (now > next + period) { m->st.rtLateWakeups++; next = now; }
+            mach_wait_until(next);
+        }
+        return nullptr;
     }
 };
 
@@ -426,8 +480,10 @@ bool Engine::Start(const DeviceSummary& dev, const ConfigInfo& cfg, const Option
     IOUSBHostObject* clk = m.ifIn ?: m.ifOut;
     m.kOut = std::max<uint32_t>(1, opt.outFramesPerXfer);
     m.kIn  = std::max<uint32_t>(1, opt.inFramesPerXfer);
-    m.outX.assign(wantOut ? std::max<uint32_t>(2, opt.outXfers) : 0, Xfer{});
-    m.inX.assign(wantIn ? std::max<uint32_t>(2, opt.inXfers) : 0, Xfer{});
+    // Pool covers the lead plus up to ~40 ms of late completions.
+    uint32_t pool = (opt.outLeadMs + 40) / m.kOut + 2;
+    m.outX = std::vector<Xfer>(wantOut ? pool : 0);
+    m.inX = std::vector<Xfer>(wantIn ? std::max<uint32_t>(2, opt.inXfers) : 0);
     for (auto& x : m.outX) {
         x.fr.assign(m.kOut, IOUSBHostIsochronousFrame{});
         x.data = [clk ioDataWithCapacity:(NSUInteger)m.mpOut * m.kOut error:&e];
@@ -448,20 +504,29 @@ bool Engine::Start(const DeviceSummary& dev, const ConfigInfo& cfg, const Option
         m.nextOutFrame = m.nextInFrame = f0;
         m.posOut = m.posIn = 0;
         // Linux sets QUIRK_FLAG_PLAYBACK_FIRST for Roland implicit-feedback devices.
-        for (size_t i = 0; i < m.outX.size(); ++i) m.submitOut(i);
+        m.nextOutFrame = f0;
+        if (m.pOut) m.topUpOutput();                   // prime the playback queue (playback first)
         for (size_t i = 0; i < m.inX.size(); ++i)  m.submitIn(i);
         if (m.st.inErrors || m.st.outErrors) ok = false;
     });
     if (!ok) return fail("could not start isochronous streams");
+    if (m.pOut) {
+        m.rtRun = true;
+        pthread_attr_t at; pthread_attr_init(&at);
+        if (pthread_create(&m.rt, &at, Impl::RtMain, &m) != 0) { m.rtRun = false; m.rt = nullptr; pthread_attr_destroy(&at); return fail("could not start playback thread"); }
+        pthread_attr_destroy(&at);
+    }
     return true;
 }
 
 void Engine::Stop() {
     Impl& m = *d;
     if (!m.ifOut && !m.ifIn) { m.running = false; return; }
+    if (m.rt) { m.rtRun = false; pthread_join(m.rt, nullptr); m.rt = nullptr; }
     m.stopping = true;
     NSError* e = nil;
     if (m.pOut) [m.pOut abortWithOption:IOUSBHostAbortOptionSynchronous error:&e];
+    for (int i = 0; i < 50 && m.outPending > 0; ++i) usleep(10 * 1000);
     if (m.pIn)  [m.pIn  abortWithOption:IOUSBHostAbortOptionSynchronous error:&e];
     if (m.pending > 0) dispatch_semaphore_wait(m.drained, dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC));
     if (m.q) dispatch_sync(m.q, ^{});

@@ -12,8 +12,8 @@
 //   ua25tool midi-send <hex bytes...>  e.g.  ua25tool midi-send 90 3c 64
 // Options (before the command):  --nominal   force Roland's nominal packet sizes (default for the UA-25)
 //                                --implicit  force implicit feedback (mirror capture packet sizes)
-//                                --out K N   playback: K ms per transfer, N transfers queued (default 4 4)
-//                                --in  K N   capture:  K ms per transfer, N transfers queued (default 8 4)
+//                                --out K L   playback: K ms per transfer, kept L ms ahead of the bus (default 1 4)
+//                                --in  K N   capture:  K ms per transfer, N transfers queued (default 4 8)
 #import <Foundation/Foundation.h>
 #include "UA25USB.h"
 #include <atomic>
@@ -105,9 +105,9 @@ static bool StartRun(Run& r, Engine::Callbacks cb) {
     cb.event = [&r](const std::string& m) { std::lock_guard<std::mutex> g(r.lk); r.events.push_back(m); };
     std::string err;
     if (!r.eng.Start(r.dev, r.cfg, r.opt, cb, &err)) { fprintf(stderr, "start failed: %s\n", err.c_str()); return false; }
-    printf("Streaming at %u Hz (%s packet sizing). Playback %u x %u ms transfers (%u ms queue), capture %u x %u ms. Ctrl-C to stop.\n",
+    printf("Streaming at %u Hz (%s packet sizing). Playback %u ms transfers kept %u ms ahead (RT feeder), capture %u x %u ms. Ctrl-C to stop.\n",
            r.cfg.rate(), r.eng.UsingImplicitFeedback() ? "implicit-feedback" : "Roland nominal",
-           r.opt.outXfers, r.opt.outFramesPerXfer, r.opt.outQueueMs(), r.opt.inXfers, r.opt.inFramesPerXfer);
+           r.opt.outFramesPerXfer, r.opt.outLeadMs, r.opt.inXfers, r.opt.inFramesPerXfer);
     return true;
 }
 static void FlushEvents(Run& r) {
@@ -126,6 +126,8 @@ static void PrintStats(Run& r, int sec) {
            sec, s.inPackets, s.minInCount == 0xFFFF ? 0 : s.minInCount, s.maxInCount, s.inErrors,
            s.outPackets, s.outErrors, s.resyncs, s.skippedFrames,
            s.minInSlack == INT64_MAX ? -1LL : (long long)s.minInSlack, s.minOutSlack == INT64_MAX ? -1LL : (long long)s.minOutSlack, rate);
+    printf("        completion late (max): in %lld ms  out %lld ms   playback pool exhausted %llu  RT thread %s, late wake-ups %llu\n",
+           (long long)s.maxInLateMs, (long long)s.maxOutLateMs, s.poolExhausted, s.rtThread ? "yes" : "NO", s.rtLateWakeups);
     if (s.firstInError || s.firstOutError) printf("        first frame error: in 0x%08x  out 0x%08x\n", s.firstInError, s.firstOutError);
     FlushEvents(r);
 }
@@ -301,7 +303,7 @@ static int CmdMidiSend(int argc, char** argv) {
 static void Usage() {
     fprintf(stderr,
         "ua25tool — Roland/EDIROL UA-25 (ADVANCE mode) USB bench tool\n"
-        "  ua25tool [--nominal|--implicit] [--out K N] [--in K N] <command>\n"
+        "  ua25tool [--nominal|--implicit] [--out K LEAD] [--in K N] <command>\n"
         "  info | stats [sec] | tone [sec] [hz] [dBFS] | record <file.wav> [sec]\n"
         "  loopback [sec] | thru <left|right|both> <on|off>\n"
         "  midi-monitor [sec] | midi-send <hex...>\n"
@@ -316,7 +318,7 @@ int main(int argc, char** argv) {
         for (; i < argc && argv[i][0] == '-'; ++i) {
             if (!strcmp(argv[i], "--nominal")) r.opt.sizing = Engine::Options::Sizing::Nominal;
             else if (!strcmp(argv[i], "--implicit")) r.opt.sizing = Engine::Options::Sizing::Implicit;
-            else if (!strcmp(argv[i], "--out") && i + 2 < argc) { r.opt.outFramesPerXfer = (uint32_t)atoi(argv[++i]); r.opt.outXfers = (uint32_t)atoi(argv[++i]); }
+            else if (!strcmp(argv[i], "--out") && i + 2 < argc) { r.opt.outFramesPerXfer = (uint32_t)atoi(argv[++i]); r.opt.outLeadMs = (uint32_t)atoi(argv[++i]); }
             else if (!strcmp(argv[i], "--in") && i + 2 < argc)  { r.opt.inFramesPerXfer = (uint32_t)atoi(argv[++i]); r.opt.inXfers = (uint32_t)atoi(argv[++i]); }
             else { Usage(); return 2; }
         }
