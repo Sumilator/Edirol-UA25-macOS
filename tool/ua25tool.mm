@@ -43,7 +43,11 @@ static bool Open(DeviceSummary& dev, ConfigInfo& cfg, std::vector<uint8_t>* raw 
         return false;
     }
     std::string err; bool did = false;
-    if (!EnsureConfigured(dev, &cfg, raw, &did, &err)) { fprintf(stderr, "configure failed: %s\n", err.c_str()); return false; }
+    if (!EnsureConfigured(dev, &cfg, raw, &did, &err)) {
+        fprintf(stderr, "configure failed: %s\n", err.c_str());
+        for (auto& n : cfg.notes) fprintf(stderr, "  note: %s\n", n.c_str());
+        return false;
+    }
     if (verbose || did) printf("%s\n", did ? "Device was unconfigured — sent SET_CONFIGURATION(1)." : "Device already configured.");
     return true;
 }

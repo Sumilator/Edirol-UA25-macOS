@@ -73,8 +73,22 @@ bool FindDevice(DeviceSummary& out, uint16_t productID) {
     return true;
 }
 
+static int CountInterfaces(io_service_t dev) {
+    int n = 0;
+    io_iterator_t it = 0;
+    if (dev && IORegistryEntryGetChildIterator(dev, kIOServicePlane, &it) == KERN_SUCCESS) {
+        io_service_t c;
+        while ((c = IOIteratorNext(it))) { if (IOObjectConformsTo(c, "IOUSBHostInterface")) n++; IOObjectRelease(c); }
+        IOObjectRelease(it);
+    }
+    return n;
+}
+
 bool EnsureConfigured(const DeviceSummary& dev, ConfigInfo* info, std::vector<uint8_t>* raw, bool* didConfigure, std::string* err) {
     if (didConfigure) *didConfigure = false;
+    // Already usable? (interface nubs exist) -> nothing to do, don't touch the device.
+    int before = CountInterfaces(dev.service);
+
     IOUSBHostDevice* d = nil;
     NSError* e = nil;
     // The device user client is exclusive; another of our components may hold it briefly.
@@ -86,7 +100,10 @@ bool EnsureConfigured(const DeviceSummary& dev, ConfigInfo* info, std::vector<ui
     if (!d) { if (err) *err = ErrStr(e, "open IOUSBHostDevice"); return false; }
 
     const IOUSBConfigurationDescriptor* cd = d.configurationDescriptor;
-    if (!cd) {
+    int whileOpen = before;
+    // configurationDescriptor can be non-nil while no interfaces are published, so decide
+    // on the interfaces actually present, not on the descriptor.
+    if (!cd || before == 0) {
         if (![d configureWithValue:1 matchInterfaces:YES error:&e]) {
             if (err) *err = ErrStr(e, "SET_CONFIGURATION(1)");
             [d destroy];
@@ -94,19 +111,30 @@ bool EnsureConfigured(const DeviceSummary& dev, ConfigInfo* info, std::vector<ui
         }
         if (didConfigure) *didConfigure = true;
         cd = d.configurationDescriptor;
+        for (int w = 0; w < 40 && (whileOpen = CountInterfaces(dev.service)) == 0; ++w) usleep(50 * 1000);
     }
     bool ok = true;
+    ConfigInfo tmp;
     if (cd) {
         const uint8_t* p = (const uint8_t*)cd;
         size_t total = (size_t)(p[2] | (p[3] << 8));
         if (raw) raw->assign(p, p + total);
-        if (info) ok = ParseConfig(p, total, *info);
+        ok = ParseConfig(p, total, tmp);
         if (!ok && err) *err = "configuration descriptor has no UA-25 audio interfaces";
     } else {
         ok = false;
         if (err) *err = "no configuration descriptor after configure";
     }
     [d destroy];
+    int afterClose = 0;
+    for (int w = 0; w < 10; ++w) { afterClose = CountInterfaces(dev.service); if (afterClose) break; usleep(50 * 1000); }
+    tmp.notes.push_back("interfaces published: " + std::to_string(before) + " before, " + std::to_string(whileOpen) +
+                        " while device open, " + std::to_string(afterClose) + " after closing device");
+    if (ok && afterClose == 0) {
+        ok = false;
+        if (err) *err = "device has no interfaces after configuration (" + tmp.notes.back() + ")";
+    }
+    if (info) *info = tmp;
     return ok;
 }
 
