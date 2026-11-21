@@ -50,7 +50,7 @@ Each interface has alt 0 (zero bandwidth) and alt 1 (active). Roland's
 |---|---|---|---|
 | 0 | 0xFF | 1 × isochronous OUT | Playback |
 | 1 | 0xFF | 1 × isochronous IN | Capture |
-| 2 | 0xFF | bulk OUT + bulk IN | MIDI (1 cable each way) |
+| 2 | 0xFF | bulk OUT 0x03 + **interrupt** IN 0x84 (32 B, 1 ms) | MIDI (1 cable each way). Alt 0 has bulk OUT + bulk IN; alt 1 changes IN to interrupt. |
 
 Roland's `CkDscLeastInfo::GetIFInfo(conf, ifNum, alt=1, …)` parses each audio interface
 like this:
@@ -67,6 +67,17 @@ like this:
 Linux guesses the rate from `wMaxPacketSize` instead: 0x120 → 44.1k, 0x138/0x140 → 48k,
 0x258/0x260 → 96k. This project uses the descriptor, with the packet-size table as a
 fallback.
+
+### Measured on real hardware (fw 1.07, rate switch at 48 kHz, 2026-11-21)
+
+- `bDeviceClass = 0xFF`, one configuration. **macOS leaves the device unconfigured**: no
+  `kUSBCurrentConfiguration`, and System Information shows no "Current Required"
+  until SET_CONFIGURATION(1). bMaxPower is 0xF0 (480 mA).
+- Playback EP 0x01: `bmAttributes 0x09` = isochronous, **adaptive**, wMaxPacketSize 320.
+- Capture EP 0x82: `bmAttributes 0x05` = isochronous, **async**, wMaxPacketSize 320.
+- Both alt 1 interfaces carry `24 01` (AS_GENERAL), `24 02` FORMAT_TYPE with
+  `tSamFreq = 0x00BB80` (48000), 2 ch / 3-byte / 24-bit, and a `25 01` CS endpoint
+  descriptor.
 
 ## 4. Audio stream format
 
@@ -87,12 +98,12 @@ it passes 999, that frame gets one extra frame and the accumulator drops by 1000
 covering the same n frames**. `CkWoRing::SendWo(n)` spreads `n` evenly over the packets
 of the transfer: `size[i] = (floor((i+1)·n/P) − floor(i·n/P)) × 6`.
 
-Linux uses **implicit feedback** instead: each playback packet size mirrors a received
-capture packet. Both endpoints are flagged async, and `implicit.c` adds the Roland
-vendor-class rule with `QUIRK_FLAG_PLAYBACK_FIRST`. The two methods give the same result
-whenever the UA-25 clock tracks USB SOF. This project mirrors capture packet sizes, which
-is drift-proof either way, and falls back to Roland's nominal pattern until capture data
-arrives. Roland always runs both directions together, as does Linux ("always
+The real descriptors show the **playback endpoint is adaptive**: the UA-25 recovers its
+clock from the host's data rate. So nominal sizing is the correct scheme, as Roland does.
+Linux's Roland implicit-feedback rule (`implicit.c`) only applies when playback is async,
+so it doesn't trigger for the UA-25 either. This project uses **nominal sizing** by
+default (`Sizing::Auto`), with implicit feedback available as an option
+(`ua25tool --implicit`) for comparison. Roland always runs both directions together, as does Linux ("always
 full-duplex").
 
 ## 5. Vendor control request: input pass-through (hardware monitoring)
@@ -122,7 +133,7 @@ CoreAudio's usage codes. Run `ua25tool thru` to confirm on the hardware.
 
 ## 6. MIDI
 
-- Interface 2 alt 1, bulk IN and bulk OUT.
+- Interface 2 alt 1: bulk OUT 0x03 and **interrupt IN 0x84** (bInterval 1).
 - Payload is **standard USB-MIDI 1.0 event packets**: 4 bytes,
   `header = (cable << 4) | CIN`. Roland's `CCvMidiOut::Voice3` writes `status>>4 | cable`,
   `Com2` writes CIN 0x2, and SysEx uses CIN 0x4/0x5/0x6/0x7. This matches Linux's

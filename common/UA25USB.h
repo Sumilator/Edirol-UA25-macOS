@@ -60,7 +60,9 @@ public:
     struct Options {
         uint32_t outQueueMs   = 4;    // playback transfers in flight (1 ms each) -> sets output safety offset
         uint32_t inQueueMs    = 4;    // capture transfers in flight
-        bool     implicitFeedback = true;  // mirror capture packet sizes on playback (Linux style)
+        // Playback packet sizing. Auto: Roland's nominal pattern when the playback endpoint is
+        // adaptive (the UA-25's is), implicit feedback (mirror capture sizes) when it is async.
+        enum class Sizing { Auto, Nominal, Implicit } sizing = Sizing::Auto;
         bool     enableOutput = true, enableInput = true;
     };
     struct Stats {
@@ -76,6 +78,7 @@ public:
     bool IsRunning() const;
     Stats GetStats() const;
     uint32_t SampleRate() const;
+    bool UsingImplicitFeedback() const;
     // Send a vendor request through the engine's open interface (when running).
     bool SendVendorRequest(uint8_t bRequest, uint16_t wValue, uint16_t wIndex, std::string* err);
 private:

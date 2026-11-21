@@ -46,7 +46,7 @@ up as 0582:0073, which macOS already supports (16-bit / 44.1 kHz, no MIDI).
 
 1. **Descriptors and configuration:** `build/ua25tool info`
    - It should report `0582:0074`, playback IF0 / capture IF1 with an iso endpoint each,
-     the rate read from the FORMAT_TYPE descriptor, and MIDI IF2 with two bulk endpoints.
+     the rate read from the FORMAT_TYPE descriptor, and MIDI IF2 with bulk OUT and interrupt IN.
    - Note whether it says it had to send SET_CONFIGURATION. That tells us whether macOS
      leaves this vendor-class device unconfigured.
    - Please send me the raw descriptor dump. It confirms the parser against the real
@@ -54,8 +54,8 @@ up as 0582:0073, which macOS already supports (16-bit / 44.1 kHz, no MIDI).
 2. **Streaming and clock:** `build/ua25tool stats 30`
    - Capture packet counts should sit at 44/45 (44.1 k), 48 (48 k) or 96 (96 k), with no
      errors or resyncs, and the measured rate within about ±50 ppm of nominal.
-   - Run it once more with `--nominal` (Roland's packet sizing instead of implicit
-     feedback) and compare.
+   - Run it once more with `--implicit` (mirror capture packet sizes instead of Roland's
+     nominal pattern) and compare.
 3. **Playback:** `build/ua25tool tone 10 1000 -20`. You should hear a clean 1 kHz tone on
    both outputs. On the HP 8903A this is the place to check THD+N and level, before
    CoreAudio is involved at all.
@@ -102,9 +102,9 @@ volume keys work.
   the driver sends SET_CONFIGURATION(1), but never reconfigures a device that's already
   configured, because other processes may have its interfaces open.
 - **Streaming:** IF0 and IF1 at alt 1, one 1 ms packet per transfer, playback started
-  first. Playback packet sizes **mirror the capture packet sizes** (implicit feedback, as
-  in Linux). Until capture data arrives, the driver uses **Roland's nominal pattern**
-  (44 ×9 + 45 per 10 ms at 44.1 k).
+  first. The UA-25's playback endpoint is adaptive, so packets follow **Roland's nominal
+  pattern** (44 ×9 + 45 per 10 ms at 44.1 k). Implicit feedback (mirroring capture sizes)
+  can be forced with `ua25tool --implicit` for comparison.
 - **Timing:** each capture packet gives a (sample position, host time) pair. The host
   time comes from the controller's frame counter on every packet, so it can't drift
   against the USB clock. A phase-locked estimator turns those pairs into CoreAudio zero
@@ -113,7 +113,7 @@ volume keys work.
 - **Latency reporting:** Roland's calibrated converter delays (`m_usecHd`) plus the
   driver's own queue depth. Recording Margin and Timing act as they did in Roland's
   driver, and `ua25tool loopback` measures the real figure.
-- **MIDI:** IF2 alt 1, bulk endpoints, standard USB-MIDI 1.0 4-byte event packets.
+- **MIDI:** IF2 alt 1, bulk OUT and interrupt IN, standard USB-MIDI 1.0 4-byte event packets.
 
 ## Layout
 

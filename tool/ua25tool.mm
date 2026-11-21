@@ -10,7 +10,8 @@
 //   ua25tool thru    <left|right|both> <on|off>   hardware input pass-through request
 //   ua25tool midi-monitor [sec]        print incoming MIDI
 //   ua25tool midi-send <hex bytes...>  e.g.  ua25tool midi-send 90 3c 64
-// Options (before the command):  --nominal   use Roland's nominal packet sizes
+// Options (before the command):  --nominal   force Roland's nominal packet sizes (default for the UA-25)
+//                                --implicit  force implicit feedback (mirror capture packet sizes)
 //                                --queue N   playback transfers in flight (ms)
 #import <Foundation/Foundation.h>
 #include "UA25USB.h"
@@ -64,7 +65,8 @@ static int CmdInfo() {
     printf("Configuration %u:\n", cfg.configValue);
     PrintAudioIf("playback", cfg.out);
     PrintAudioIf("capture", cfg.in);
-    if (cfg.midi.present) printf("  %-8s: IF%u alt%u  bulk IN 0x%02x (%u)  bulk OUT 0x%02x (%u)\n", "midi", cfg.midi.ifNum, cfg.midi.alt, cfg.midi.epIn, cfg.midi.mpIn, cfg.midi.epOut, cfg.midi.mpOut);
+    if (cfg.midi.present) printf("  %-8s: IF%u alt%u  %s IN 0x%02x (%u)  bulk OUT 0x%02x (%u)\n", "midi", cfg.midi.ifNum, cfg.midi.alt,
+                                 cfg.midi.inIsInterrupt ? "interrupt" : "bulk", cfg.midi.epIn, cfg.midi.mpIn, cfg.midi.epOut, cfg.midi.mpOut);
     else printf("  %-8s: (absent)\n", "midi");
     for (auto& n : cfg.notes) printf("  note: %s\n", n.c_str());
     printf("Raw configuration descriptor (%zu bytes):\n", raw.size());
@@ -99,7 +101,7 @@ static bool StartRun(Run& r, Engine::Callbacks cb) {
     std::string err;
     if (!r.eng.Start(r.dev, r.cfg, r.opt, cb, &err)) { fprintf(stderr, "start failed: %s\n", err.c_str()); return false; }
     printf("Streaming at %u Hz (%s packet sizing, %u ms playback queue). Ctrl-C to stop.\n",
-           r.cfg.rate(), r.opt.implicitFeedback ? "implicit-feedback" : "Roland nominal", r.opt.outQueueMs);
+           r.cfg.rate(), r.eng.UsingImplicitFeedback() ? "implicit-feedback" : "Roland nominal", r.opt.outQueueMs);
     return true;
 }
 static void FlushEvents(Run& r) {
@@ -289,7 +291,7 @@ static int CmdMidiSend(int argc, char** argv) {
 static void Usage() {
     fprintf(stderr,
         "ua25tool — Roland/EDIROL UA-25 (ADVANCE mode) USB bench tool\n"
-        "  ua25tool [--nominal] [--queue N] <command>\n"
+        "  ua25tool [--nominal|--implicit] [--queue N] <command>\n"
         "  info | stats [sec] | tone [sec] [hz] [dBFS] | record <file.wav> [sec]\n"
         "  loopback [sec] | thru <left|right|both> <on|off>\n"
         "  midi-monitor [sec] | midi-send <hex...>\n"
@@ -302,7 +304,8 @@ int main(int argc, char** argv) {
         Run r;
         int i = 1;
         for (; i < argc && argv[i][0] == '-'; ++i) {
-            if (!strcmp(argv[i], "--nominal")) r.opt.implicitFeedback = false;
+            if (!strcmp(argv[i], "--nominal")) r.opt.sizing = Engine::Options::Sizing::Nominal;
+            else if (!strcmp(argv[i], "--implicit")) r.opt.sizing = Engine::Options::Sizing::Implicit;
             else if (!strcmp(argv[i], "--queue") && i + 1 < argc) r.opt.outQueueMs = (uint32_t)atoi(argv[++i]);
             else { Usage(); return 2; }
         }

@@ -186,6 +186,7 @@ struct Engine::Impl {
     Options opt;
     ConfigInfo cfg;
     uint32_t rate = 0, mpOut = 0, mpIn = 0;
+    bool implicitFb = false;
     std::atomic<bool> running{false};
     std::atomic<bool> stopping{false};
     std::atomic<int> pending{0};
@@ -242,7 +243,7 @@ struct Engine::Impl {
                 std::fill(tmp.begin(), tmp.begin() + c * 2, 0.f);
                 if (cb.clock) cb.clock(posIn, (uint64_t)hostOfFrame(nextInFrame + g));
                 if (cb.input) cb.input(tmp.data(), c, posIn);
-                if (opt.implicitFeedback) fb.push((uint16_t)c);
+                if (implicitFb) fb.push((uint16_t)c);
                 posIn += c;
             }
             nextInFrame = now;
@@ -272,7 +273,7 @@ struct Engine::Impl {
         if (c > st.maxInCount) st.maxInCount = c;
         if (cb.clock) cb.clock(posIn, (uint64_t)hostOfFrame(x.frame));
         if (cb.input) cb.input(tmp.data(), c, posIn);
-        if (opt.implicitFeedback && pOut) fb.push((uint16_t)c);
+        if (implicitFb && pOut) fb.push((uint16_t)c);
         posIn += c;
         submitIn(idx);
     }
@@ -280,7 +281,7 @@ struct Engine::Impl {
     // --- playback --------------------------------------------------------
     uint32_t nextOutCount() {
         uint16_t c = 0;
-        if (opt.implicitFeedback && pIn) {
+        if (implicitFb && pIn) {
             while (fb.size() > 64) fb.pop(c);         // output fell far behind; drop stale sizes
             if (fb.pop(c)) { nomOut.next(); return c; }
             st.fbUnderruns++;
@@ -334,6 +335,7 @@ Engine::Engine() : d(new Impl) {}
 Engine::~Engine() { Stop(); }
 bool Engine::IsRunning() const { return d->running; }
 uint32_t Engine::SampleRate() const { return d->rate; }
+bool Engine::UsingImplicitFeedback() const { return d->implicitFb; }
 
 Engine::Stats Engine::GetStats() const {
     __block Stats s;
@@ -356,6 +358,9 @@ bool Engine::Start(const DeviceSummary& dev, const ConfigInfo& cfg, const Option
 
     bool wantOut = opt.enableOutput && cfg.out.present;
     bool wantIn  = opt.enableInput  && cfg.in.present;
+    m.implicitFb = wantOut && wantIn &&
+        (opt.sizing == Options::Sizing::Implicit ||
+         (opt.sizing == Options::Sizing::Auto && cfg.out.syncType() == 1));
     if (!wantOut && !wantIn) { if (err) *err = "no audio interfaces to stream"; return false; }
 
     NSError* e = nil;

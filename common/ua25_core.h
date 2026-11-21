@@ -66,11 +66,13 @@ struct AudioIf {
     bool     rateFromDescriptor = false;
     uint8_t  channels = 2, subframe = 3, bits = 24;
     bool     isInput() const { return (ep & 0x80) != 0; }
+    uint8_t  syncType() const { return (epAttr >> 2) & 3; }   // 1 async, 2 adaptive, 3 sync
 };
 struct MidiIf {
     bool     present = false;
     uint8_t  ifNum = 0, alt = 0, epIn = 0, epOut = 0;
     uint16_t mpIn = 0, mpOut = 0;
+    bool     inIsInterrupt = false;
 };
 struct ConfigInfo {
     uint8_t configValue = 0;
@@ -129,8 +131,9 @@ inline bool ParseConfig(const uint8_t* d, size_t len, ConfigInfo& ci) {
             uint16_t mp = (uint16_t)(p[4] | (p[5] << 8)) & 0x7FF;
             if ((attr & 3) == 1) {                            // isochronous -> audio
                 a.present = true; a.ep = addr; a.epAttr = attr; a.maxPacket = mp;
-            } else if ((attr & 3) == 2) {                     // bulk -> MIDI
+            } else if ((attr & 3) == 2 || (attr & 3) == 3) { // bulk/interrupt -> MIDI (UA-25 alt 1: bulk OUT + interrupt IN)
                 m.present = true;
+                if (addr & 0x80) m.inIsInterrupt = (attr & 3) == 3;
                 if (addr & 0x80) { m.epIn = addr; m.mpIn = mp; } else { m.epOut = addr; m.mpOut = mp; }
             }
         }
