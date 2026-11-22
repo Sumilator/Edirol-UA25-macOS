@@ -39,8 +39,10 @@ static os_log_t Log() { static os_log_t l = os_log_create("com.sumilator.ua25", 
 struct Settings {
     int bufferIndex = kDefaultBufferIndex, recMargin = kDefaultRecMargin, recTiming = kDefaultRecTiming;
     bool thruL = false, thruR = false;
+    bool lowLatency = false;   // experimental late-fill playback
 };
-struct Timing { UInt32 outSafety = 0, inSafety = 0, outLatency = 0, inLatency = 0, outK = 1, outLead = 6, inK = 4, inN = 8; };
+struct Timing { UInt32 outSafety = 0, inSafety = 0, outLatency = 0, inLatency = 0, outK = 1, outLead = 6, inK = 4, inN = 8,
+                 lateFill = 0, queueAhead = 40, fillLead = 3; };
 
 struct State {
     AudioServerPlugInHostRef host = nullptr;
@@ -94,6 +96,12 @@ static Timing ComputeTiming(UInt32 rate, const Settings& s) {
     // +4 ms margin for HAL wake-up jitter and clock-estimate phase error (v0.1.10 had +1 ms
     // and clicked; see OutputLateReads in ua25ctl to verify on a given machine).
     t.outSafety  = (UInt32)std::ceil((t.outLead + t.outK + 4) * msF);
+    if (s.lowLatency) {
+        // Late fill: transfers are queued 40 ms ahead and filled 3 ms (+ buffer step) before
+        // the bus, so the HAL must have written a frame by then (+4 ms margin as above).
+        t.lateFill = 1; t.queueAhead = 40; t.fillLead = 2 + (UInt32)std::ceil(kBufferStepMs[idx] / 2.0);
+        t.outSafety = (UInt32)std::ceil((t.fillLead + t.outK + 4) * msF);
+    }
     // Capture: 4 ms transfers. Data reaches us one transfer later plus completion delivery
     // delay, measured up to ~12 ms on an M1. Recording Margin (Roland's term) adds to that.
     t.inK = 4; t.inN = 8;
@@ -138,6 +146,7 @@ static CFDictionaryRef SettingsDict(bool withStatus) {
     put(CFSTR("RecTiming"), s.recTiming);
     CFDictionarySetValue(d, CFSTR("PassThruLeft"), s.thruL ? kCFBooleanTrue : kCFBooleanFalse);
     CFDictionarySetValue(d, CFSTR("PassThruRight"), s.thruR ? kCFBooleanTrue : kCFBooleanFalse);
+    CFDictionarySetValue(d, CFSTR("LowLatency"), s.lowLatency ? kCFBooleanTrue : kCFBooleanFalse);
     if (withStatus) {
         put(CFSTR("SampleRate"), (int)G->rate);
         put(CFSTR("Present"), G->present ? 1 : 0);
@@ -156,6 +165,9 @@ static CFDictionaryRef SettingsDict(bool withStatus) {
             put(CFSTR("MinOutSlackMs"), st.minOutSlack == INT64_MAX ? -1 : (int)st.minOutSlack);
             put(CFSTR("MaxInLateMs"), (int)st.maxInLateMs); put(CFSTR("MaxOutLateMs"), (int)st.maxOutLateMs);
             put(CFSTR("PoolExhausted"), (int)st.poolExhausted);
+            put(CFSTR("FillMisses"), (int)st.fillMisses);
+            put(CFSTR("MinFillSlackMs"), st.minFillSlackFrames == INT64_MAX ? -1 : (int)st.minFillSlackFrames);
+            put(CFSTR("LowLatencyActive"), G->timing.lateFill ? 1 : 0);
             put(CFSTR("ClockDiscontinuities"), (int)G->clock.discontinuities());
             put(CFSTR("OutputLateReads"), (int)G->outLate.load()); put(CFSTR("OutputLateMaxFrames"), G->outLateMax.load());
             put(CFSTR("InputLateReads"), (int)G->inLate.load());   put(CFSTR("InputLateMaxFrames"), G->inLateMax.load());
@@ -180,6 +192,7 @@ static void ApplySettingsDict(CFDictionaryRef d, bool sendThru) {
     s.recTiming   = std::min(std::max(GetInt(d, CFSTR("RecTiming"), s.recTiming), kRecTimingMin), kRecTimingMax);
     s.thruL = GetInt(d, CFSTR("PassThruLeft"), s.thruL) != 0;
     s.thruR = GetInt(d, CFSTR("PassThruRight"), s.thruR) != 0;
+    s.lowLatency = GetInt(d, CFSTR("LowLatency"), s.lowLatency) != 0;
     if (sendThru && G->present) {
         std::string err;
         for (int sel = 1; sel <= 2; ++sel) {
@@ -600,6 +613,7 @@ static OSStatus StartIO(AudioServerPlugInDriverRef, AudioObjectID obj, UInt32) {
 
     Engine::Options opt;
     opt.outFramesPerXfer = G->timing.outK; opt.outLeadMs = G->timing.outLead;
+    opt.lateFill = G->timing.lateFill != 0; opt.queueAheadMs = G->timing.queueAhead; opt.fillLeadMs = G->timing.fillLead;
     opt.inFramesPerXfer = G->timing.inK;   opt.inXfers = G->timing.inN;
     Engine::Callbacks cb;
     cb.clock = [](uint64_t pos, uint64_t host) {

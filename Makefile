@@ -15,11 +15,12 @@ BUILD = build
 HAL   = $(BUILD)/UA25.driver
 MIDI  = $(BUILD)/UA25MIDI.plugin
 TOOLS = $(BUILD)/ua25tool $(BUILD)/ua25ctl
+APP   = $(BUILD)/UA25Settings.app
 
 COMMON_SRC = common/UA25USB.mm
 COMMON_HDR = common/UA25USB.h common/ua25_core.h
 
-all: $(HAL) $(MIDI) $(TOOLS)
+all: $(HAL) $(MIDI) $(TOOLS) $(APP)
 
 $(BUILD):
 	mkdir -p $(BUILD)
@@ -42,6 +43,12 @@ $(BUILD)/ua25tool: tool/ua25tool.mm $(COMMON_SRC) $(COMMON_HDR) | $(BUILD)
 
 $(BUILD)/ua25ctl: ctl/ua25ctl.cpp common/ua25_core.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -o $@ ctl/ua25ctl.cpp -framework CoreAudio -framework CoreFoundation
+	codesign --force --sign "$(strip $(SIGN))" --timestamp=none $@
+
+$(APP): app/UA25Settings.mm app/Info.plist common/ua25_core.h | $(BUILD)
+	mkdir -p $@/Contents/MacOS
+	cp app/Info.plist $@/Contents/Info.plist
+	$(CXX) $(CXXFLAGS) $(OBJCFLAGS) -o $@/Contents/MacOS/UA25Settings app/UA25Settings.mm -framework Cocoa -framework CoreAudio
 	codesign --force --sign "$(strip $(SIGN))" --timestamp=none $@
 
 test: | $(BUILD)

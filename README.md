@@ -88,14 +88,20 @@ server.
 `ua25tool` and the installed driver both need exclusive use of the interfaces. Quit
 audio apps, or `sudo make uninstall`, before using the tool once the driver is installed.
 
-## Driver settings (`ua25ctl`)
+## Driver settings
+
+**UA-25 Driver Settings** (installed to /Applications) is a stand-alone version of Roland's
+"Driver Settings" preference pane: Audio Buffer Size, Recording Margin, Recording Timing,
+Default / Revert / Apply, plus input pass-through L/R, the experimental low-latency mode and
+live stream counters. The same settings are available from the command line:
 
 | Command | Roland panel item | Range (default) |
 |---|---|---|
-| `ua25ctl buffer 0-8` or `ua25ctl buffer 5.5ms` | Audio Buffer Size | 1, 1.5, 2, 3, **4**, 5.5, 7, 10, 15 ms |
+| `ua25ctl buffer 0-8` or `ua25ctl buffer 5.5ms` | Audio Buffer Size | 1, 1.5, 2, 3, 4, 5.5, **7**, 10, 15 ms |
 | `ua25ctl margin N` | Recording Margin | 0–64 (**2**) |
 | `ua25ctl timing N` | Recording Timing | −999…+999 samples (**0**) |
 | `ua25ctl thru left/right/both on/off` | (Audio MIDI Setup "Thru" in Roland's driver) | off |
+| `ua25ctl lowlatency on/off` | (new) experimental late-fill playback | off |
 | `ua25ctl defaults` | Default button | |
 
 The output volume and mute are software controls, as in Roland's driver, so the Mac's
@@ -135,7 +141,6 @@ docs/PROTOCOL.md       reverse-engineering notes
 
 ## Known limits / to do
 
-- There's no settings GUI yet; `ua25ctl` covers everything Roland's prefpane did.
 - Sleep/wake: the driver stops cleanly when the device disappears and republishes it when
   it comes back. Mid-stream sleep is untested; Roland's readme said to replug.
 - At 96 kHz Roland's code also handles a play-only or record-only descriptor set

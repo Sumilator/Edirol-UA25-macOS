@@ -7,7 +7,8 @@
 //   ua25ctl margin <0-64>           Recording Margin (default 2)
 //   ua25ctl timing <-999..999>      Recording Timing in samples (default 0)
 //   ua25ctl thru <left|right|both> <on|off>   hardware input pass-through
-//   ua25ctl defaults                restore Roland's defaults
+//   ua25ctl lowlatency <on|off>     experimental late-fill playback
+//   ua25ctl defaults                restore defaults
 #include <CoreAudio/CoreAudio.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <cmath>
@@ -61,6 +62,7 @@ static void Show(AudioObjectID dev) {
     printf("  Recording Margin     : %d\n", Int(d, "RecMargin"));
     printf("  Recording Timing     : %d samples\n", Int(d, "RecTiming"));
     printf("  Pass-through L / R   : %s / %s\n", Int(d, "PassThruLeft") ? "on" : "off", Int(d, "PassThruRight") ? "on" : "off");
+    printf("  Low latency mode     : %s (experimental)\n", Int(d, "LowLatency") ? "on" : "off");
     printf("  Reported to CoreAudio: safety offset out %d / in %d, latency out %d / in %d frames\n",
            Int(d, "OutputSafetyOffset"), Int(d, "InputSafetyOffset"), Int(d, "OutputLatency"), Int(d, "InputLatency"));
     if (Int(d, "Running"))
@@ -72,6 +74,8 @@ static void Show(AudioObjectID dev) {
         printf("  USB enqueue          : worst %d us (feeder pass %d us), >1 ms %d, >5 ms %d; completions late up to in %d / out %d ms\n",
                Int(d, "MaxEnqueueUs"), Int(d, "MaxFeederUs"), Int(d, "EnqueueOver1ms"), Int(d, "EnqueueOver5ms"), Int(d, "MaxInLateMs"), Int(d, "MaxOutLateMs"));
     }
+    if (Int(d, "Running") && Int(d, "LowLatencyActive"))
+        printf("  Late fill            : misses %d, closest fill %d ms before the bus\n", Int(d, "FillMisses"), Int(d, "MinFillSlackMs"));
     if (Int(d, "Running"))
         printf("  Late ring accesses   : output %d (worst %d frames), input %d (worst %d frames)   <- clicks if non-zero\n",
                Int(d, "OutputLateReads"), Int(d, "OutputLateMaxFrames"), Int(d, "InputLateReads"), Int(d, "InputLateMaxFrames"));
@@ -81,7 +85,7 @@ static CFMutableDictionaryRef NewDict() { return CFDictionaryCreateMutable(nullp
 static void PutInt(CFMutableDictionaryRef d, CFStringRef k, int v) { CFNumberRef n = CFNumberCreate(nullptr, kCFNumberIntType, &v); CFDictionarySetValue(d, k, n); CFRelease(n); }
 
 static void Usage() {
-    fprintf(stderr, "usage: ua25ctl [buffer <0-8|Nms> | margin <0-64> | timing <-999..999> | thru <left|right|both> <on|off> | defaults]\n");
+    fprintf(stderr, "usage: ua25ctl [buffer <0-8|Nms> | margin <0-64> | timing <-999..999> | thru <left|right|both> <on|off> | lowlatency <on|off> | defaults]\n");
 }
 
 int main(int argc, char** argv) {
@@ -114,10 +118,14 @@ int main(int argc, char** argv) {
         bool l = strcasecmp(argv[2], "right") != 0, r = strcasecmp(argv[2], "left") != 0;
         if (l) CFDictionarySetValue(c, CFSTR("PassThruLeft"), on ? kCFBooleanTrue : kCFBooleanFalse);
         if (r) CFDictionarySetValue(c, CFSTR("PassThruRight"), on ? kCFBooleanTrue : kCFBooleanFalse);
+    } else if (!strcmp(cmd, "lowlatency") && argc > 2) {
+        bool on = !strcasecmp(argv[2], "on") || !strcmp(argv[2], "1");
+        CFDictionarySetValue(c, CFSTR("LowLatency"), on ? kCFBooleanTrue : kCFBooleanFalse);
     } else if (!strcmp(cmd, "defaults")) {
         PutInt(c, CFSTR("BufferIndex"), ua25::kDefaultBufferIndex);
         PutInt(c, CFSTR("RecMargin"), ua25::kDefaultRecMargin);
         PutInt(c, CFSTR("RecTiming"), ua25::kDefaultRecTiming);
+        CFDictionarySetValue(c, CFSTR("LowLatency"), kCFBooleanFalse);
     } else { Usage(); CFRelease(c); return 2; }
     bool ok = Set(dev, c);
     CFRelease(c);

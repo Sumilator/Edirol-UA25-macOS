@@ -16,6 +16,8 @@ rm -rf /Library/Audio/Plug-Ins/HAL/UA25.driver "/Library/Audio/MIDI Drivers/UA25
 cp -R build/UA25.driver /Library/Audio/Plug-Ins/HAL/
 cp -R build/UA25MIDI.plugin "/Library/Audio/MIDI Drivers/"
 install -m 755 build/ua25tool build/ua25ctl /usr/local/bin/
+rm -rf "/Applications/UA-25 Driver Settings.app"
+cp -R build/UA25Settings.app "/Applications/UA-25 Driver Settings.app"
 chown -R root:wheel /Library/Audio/Plug-Ins/HAL/UA25.driver "/Library/Audio/MIDI Drivers/UA25MIDI.plugin"
 
 # Never kill MIDIServer: launchd then throttles its relaunch and every MIDI app (incl.
