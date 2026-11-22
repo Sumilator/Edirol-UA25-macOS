@@ -15,7 +15,7 @@
 
 namespace ua25 {
 
-constexpr const char* kVersion = "0.1.14";
+constexpr const char* kVersion = "0.1.15";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -38,7 +38,8 @@ inline uint16_t PassThruValue(int selector /*1=L,2=R*/, bool enable) {
 // Roland prefpane option tables (CUserProps) ---------------------------------
 constexpr int kNumBufferSteps = 9;
 constexpr double kBufferStepMs[kNumBufferSteps] = {1, 1.5, 2, 3, 4, 5.5, 7, 10, 15};
-constexpr int kDefaultBufferIndex = 4;      // 4 ms
+constexpr int kDefaultBufferIndex = 6;      // 7 ms. Roland's default was 4 ms (step 4); user-space
+                                            // USB on an M1 needs step 6 to ride out kernel enqueue stalls.
 constexpr int kRecMarginMin = 0, kRecMarginMax = 64, kDefaultRecMargin = 2;
 constexpr int kRecTimingMin = -999, kRecTimingMax = 999, kDefaultRecTiming = 0;
 

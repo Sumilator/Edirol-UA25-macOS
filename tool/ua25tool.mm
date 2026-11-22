@@ -10,6 +10,7 @@
 //   ua25tool thru    <left|right|both> <on|off>   hardware input pass-through request
 //   ua25tool midi-monitor [sec]        print incoming MIDI
 //   ua25tool midi-send <hex bytes...>  e.g.  ua25tool midi-send 90 3c 64
+//   ua25tool midi-loop [count] [note]  MIDI OUT -> IN loopback test (cable OUT to IN)
 // Options (before the command):  --nominal   force Roland's nominal packet sizes (default for the UA-25)
 //                                --implicit  force implicit feedback (mirror capture packet sizes)
 //                                --out K L   playback: K ms per transfer, kept L ms ahead of the bus (default 2 8)
@@ -301,13 +302,44 @@ static int CmdMidiSend(int argc, char** argv) {
     return ok ? 0 : 1;
 }
 
+// Cable UA-25 MIDI OUT -> MIDI IN. Sends note on/off pairs and counts the echoes.
+static int CmdMidiLoop(int count, int note) {
+    DeviceSummary dev; ConfigInfo cfg;
+    if (!Open(dev, cfg)) return 1;
+    MidiPort mp; std::string err;
+    std::atomic<int> got{0};
+    std::mutex pl; std::vector<uint8_t> seen;
+    if (!mp.Open(dev, cfg, [&](const uint8_t* b, size_t n, uint64_t) {
+            std::lock_guard<std::mutex> g(pl); seen.insert(seen.end(), b, b + n);
+            for (size_t i = 0; i < n; ++i) if ((b[i] & 0xF0) == 0x90) got++;
+        }, &err)) { fprintf(stderr, "%s\n", err.c_str()); IOObjectRelease(dev.service); return 1; }
+    printf("Sending %d notes (note %d, ch 1) to MIDI OUT; listening on MIDI IN...\n", count, note);
+    for (int i = 0; i < count && !gQuit; ++i) {
+        uint8_t on[3] = {0x90, (uint8_t)note, 100}, off[3] = {0x80, (uint8_t)note, 0};
+        if (!mp.Send(on, 3, &err)) { printf("send failed: %s\n", err.c_str()); break; }
+        usleep(200000);
+        mp.Send(off, 3, &err);
+        usleep(300000);
+    }
+    usleep(300000);
+    mp.Close();
+    IOObjectRelease(dev.service);
+    printf("Received %d of %d note-ons back.", got.load(), count);
+    { std::lock_guard<std::mutex> g(pl);
+      printf("  First bytes:"); for (size_t i = 0; i < seen.size() && i < 24; ++i) printf(" %02x", seen[i]); }
+    printf("\n%s\n", got.load() == count ? "MIDI OUT and IN both work." :
+           got.load() ? "Partial: some messages lost." :
+           "Nothing came back: check the cable (OUT->IN). If it's right, MIDI OUT isn't transmitting.");
+    return got.load() == count ? 0 : 1;
+}
+
 static void Usage() {
     fprintf(stderr,
         "ua25tool — Roland/EDIROL UA-25 (ADVANCE mode) USB bench tool\n"
         "  ua25tool [--nominal|--implicit] [--out K LEAD] [--in K N] <command>\n"
         "  info | stats [sec] | tone [sec] [hz] [dBFS] | record <file.wav> [sec]\n"
         "  loopback [sec] | thru <left|right|both> <on|off>\n"
-        "  midi-monitor [sec] | midi-send <hex...>\n"
+        "  midi-monitor [sec] | midi-send <hex...> | midi-loop [count] [note]  (cable OUT->IN)\n"
         "Stop the HAL driver first if it is streaming (quit audio apps): interfaces are exclusive.\n");
 }
 
@@ -336,6 +368,7 @@ int main(int argc, char** argv) {
         if (!strcmp(cmd, "thru")) { if (i + 1 >= argc) { Usage(); return 2; } return CmdThru(argv[i], argv[i + 1]); }
         if (!strcmp(cmd, "midi-monitor")) return CmdMidiMonitor(atoi(arg(0, "30")));
         if (!strcmp(cmd, "midi-send")) return CmdMidiSend(argc - i, argv + i);
+        if (!strcmp(cmd, "midi-loop")) return CmdMidiLoop(atoi(arg(0, "10")), atoi(arg(1, "60")));
         Usage();
         return 2;
     }
