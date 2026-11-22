@@ -622,12 +622,13 @@ bool MidiPort::Open(const DeviceSummary& dev, const ConfigInfo& cfg, std::functi
     d->mpOut = cfg.midi.mpOut ? cfg.midi.mpOut : 64;
     d->rxBufs.clear();
     for (int i = 0; i < 4; ++i) {
+        // IOUSBHost io buffers have a fixed length (= capacity); -setLength: throws.
         NSMutableData* b = [d->iface ioDataWithCapacity:d->mpIn error:&e];
         if (!b) { if (err) *err = ErrStr(e, "MIDI ioData"); Close(); return false; }
-        b.length = d->mpIn;
+        if (b.length < 4) { if (err) *err = "MIDI ioData has length " + std::to_string((unsigned)b.length); Close(); return false; }
         d->rxBufs.push_back(b);
     }
-    d->txBuf = [d->iface ioDataWithCapacity:d->mpOut error:&e];
+    d->txBuf = nil;   // playback buffers are allocated per send at the exact size
     d->enc.reset();
     for (size_t i = 0; i < d->rxBufs.size(); ++i) d->submitRx(i);
     return true;
@@ -647,17 +648,20 @@ void MidiPort::Close() {
 
 bool MidiPort::Send(const uint8_t* bytes, size_t n, std::string* err) {
     std::lock_guard<std::mutex> g(d->txLock);
-    if (!d->pOut || !d->txBuf) { if (err) *err = "MIDI not open"; return false; }
+    if (!d->pOut || !d->iface) { if (err) *err = "MIDI not open"; return false; }
     std::vector<uint8_t> pk(n * 4 + 16);
     size_t len = d->enc.encode(bytes, n, pk.data(), pk.size());
     size_t chunk = d->mpOut & ~3u;
     for (size_t o = 0; o < len; o += chunk) {
         size_t c = std::min(chunk, len - o);
-        d->txBuf.length = c;
-        memcpy(d->txBuf.mutableBytes, pk.data() + o, c);
         NSError* e = nil;
+        // Fixed-length io buffer of exactly c bytes (never resized).
+        NSMutableData* buf = [d->iface ioDataWithCapacity:c error:&e];
+        if (!buf) { if (err) *err = ErrStr(e, "MIDI ioData"); return false; }
+        memset(buf.mutableBytes, 0, buf.length);                  // zero packets pad if length > c (ignored by USB-MIDI)
+        memcpy(buf.mutableBytes, pk.data() + o, std::min<size_t>(c, buf.length));
         NSUInteger done = 0;
-        if (![d->pOut sendIORequestWithData:d->txBuf bytesTransferred:&done completionTimeout:1.0 error:&e]) {
+        if (![d->pOut sendIORequestWithData:buf bytesTransferred:&done completionTimeout:1.0 error:&e]) {
             if (err) *err = ErrStr(e, "MIDI bulk out");
             [d->pOut clearStallWithError:nil];
             return false;

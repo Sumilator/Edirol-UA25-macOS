@@ -603,7 +603,10 @@ static OSStatus StartIO(AudioServerPlugInDriverRef, AudioObjectID obj, UInt32) {
     };
     cb.event = [](const std::string& m) { os_log(Log(), "stream: %{public}s", m.c_str()); };
     std::string err;
-    if (!G->engine.Start(G->dev, G->cfg, opt, cb, &err)) {
+    bool started = false;
+    @try { started = G->engine.Start(G->dev, G->cfg, opt, cb, &err); }
+    @catch (NSException* ex) { err = std::string("exception: ") + (ex.reason.UTF8String ?: "?"); }
+    if (!started) {
         os_log_error(Log(), "StartIO failed: %{public}s", err.c_str());
         G->ioClients = 0;
         return kAudioHardwareNotRunningError;

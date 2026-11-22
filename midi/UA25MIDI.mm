@@ -69,7 +69,20 @@ static void EnsureMidiDevice(MidiDriver* d, MIDIDeviceListRef devList) {
     if (d->dest) MIDIEndpointSetRefCons(d->dest, d, nullptr);
 }
 
+static void AttachNow(MidiDriver* d);
+static dispatch_queue_t WorkQueue() {
+    static dispatch_queue_t q = dispatch_queue_create("com.sumilator.ua25.midi.attach", DISPATCH_QUEUE_SERIAL);
+    return q;
+}
+// USB discovery/configuration can take a while (retries, waiting for interfaces); never do it
+// on the MIDI server's main thread, and never let an Objective-C exception escape into it.
 static void Attach(MidiDriver* d) {
+    dispatch_async(WorkQueue(), ^{
+        @try { AttachNow(d); }
+        @catch (NSException* ex) { os_log_error(Log(), "attach exception: %{public}@ %{public}@", ex.name, ex.reason); }
+    });
+}
+static void AttachNow(MidiDriver* d) {
     std::lock_guard<std::mutex> g(d->lk);
     if (d->attached) return;
     DeviceSummary dev; ConfigInfo cfg; std::string err; bool did = false;
@@ -97,7 +110,8 @@ static void Attach(MidiDriver* d) {
 static void Detach(MidiDriver* d) {
     std::lock_guard<std::mutex> g(d->lk);
     if (!d->attached) return;
-    d->usb.Close();
+    @try { d->usb.Close(); }
+    @catch (NSException* ex) { os_log_error(Log(), "close exception: %{public}@", ex.reason); }
     d->attached = false;
     SetOffline(d, true);
     os_log(Log(), "UA-25 MIDI detached");
@@ -162,7 +176,9 @@ static OSStatus Send(MIDIDriverRef self, const MIDIPacketList* pl, void*, void*)
     const MIDIPacket* p = &pl->packet[0];
     for (UInt32 i = 0; i < pl->numPackets; ++i) {
         std::string err;
-        if (p->length && !d->usb.Send(p->data, p->length, &err)) os_log_error(Log(), "send: %{public}s", err.c_str());
+        @try {
+            if (p->length && !d->usb.Send(p->data, p->length, &err)) os_log_error(Log(), "send: %{public}s", err.c_str());
+        } @catch (NSException* ex) { os_log_error(Log(), "send exception: %{public}@", ex.reason); }
         p = MIDIPacketNext(p);
     }
     return noErr;
