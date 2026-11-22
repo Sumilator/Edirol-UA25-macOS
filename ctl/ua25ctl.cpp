@@ -66,6 +66,9 @@ static void Show(AudioObjectID dev) {
     if (Int(d, "Running"))
         printf("  Stream counters      : in-errors %d, out-errors %d, resyncs %d, feedback underruns %d, clock jumps %d\n",
                Int(d, "InErrors"), Int(d, "OutErrors"), Int(d, "Resyncs"), Int(d, "FeedbackUnderruns"), Int(d, "ClockDiscontinuities"));
+    if (Int(d, "Running"))
+        printf("  Late ring accesses   : output %d (worst %d frames), input %d (worst %d frames)   <- clicks if non-zero\n",
+               Int(d, "OutputLateReads"), Int(d, "OutputLateMaxFrames"), Int(d, "InputLateReads"), Int(d, "InputLateMaxFrames"));
     CFRelease(d);
 }
 static CFMutableDictionaryRef NewDict() { return CFDictionaryCreateMutable(nullptr, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks); }

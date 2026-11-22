@@ -67,6 +67,14 @@ struct State {
     std::atomic<float> volScalar{1.0f};
     std::atomic<bool> mute{false};
 
+    // Ring timing checks (timeline sample units). Late = one side touched the ring
+    // before the other side had filled it -> audible click / dropout.
+    std::atomic<double> hiWritten{0};      // end of the latest HAL WriteMix
+    std::atomic<double> hiCaptured{0};     // end of the latest captured USB data
+    std::atomic<bool> halWrote{false};
+    std::atomic<uint64_t> outLate{0}, inLate{0};
+    std::atomic<int> outLateMax{0}, inLateMax{0};
+
     // hot-plug
     dispatch_queue_t q = nil;
     IONotificationPortRef port = nullptr;
@@ -83,11 +91,13 @@ static Timing ComputeTiming(UInt32 rate, const Settings& s) {
     // 8 ms lead gives zero errors with >= 6 ms worst-case slack. We read the ring when a frame
     // enters the lead window, so the HAL must have written it by then (+1 ms feeder period).
     t.outK = 2; t.outLead = 4 + (UInt32)std::ceil(kBufferStepMs[idx]);
-    t.outSafety  = (UInt32)std::ceil((t.outLead + t.outK + 1) * msF);
+    // +4 ms margin for HAL wake-up jitter and clock-estimate phase error (v0.1.10 had +1 ms
+    // and clicked; see OutputLateReads in ua25ctl to verify on a given machine).
+    t.outSafety  = (UInt32)std::ceil((t.outLead + t.outK + 4) * msF);
     // Capture: 4 ms transfers. Data reaches us one transfer later plus completion delivery
     // delay, measured up to ~12 ms on an M1. Recording Margin (Roland's term) adds to that.
     t.inK = 4; t.inN = 8;
-    t.inSafety   = (UInt32)std::ceil((t.inK + 10 + std::max(0, s.recMargin)) * msF);
+    t.inSafety   = (UInt32)std::ceil((t.inK + 12 + std::max(0, s.recMargin)) * msF);
     t.outLatency = RolandOutputHwLatency(rate);
     t.inLatency  = (UInt32)std::max(0, RolandInputHwLatency(rate) - s.recTiming);
     return t;
@@ -140,6 +150,8 @@ static CFDictionaryRef SettingsDict(bool withStatus) {
             put(CFSTR("InErrors"), (int)st.inErrors); put(CFSTR("OutErrors"), (int)st.outErrors);
             put(CFSTR("Resyncs"), (int)st.resyncs); put(CFSTR("FeedbackUnderruns"), (int)st.fbUnderruns);
             put(CFSTR("ClockDiscontinuities"), (int)G->clock.discontinuities());
+            put(CFSTR("OutputLateReads"), (int)G->outLate.load()); put(CFSTR("OutputLateMaxFrames"), G->outLateMax.load());
+            put(CFSTR("InputLateReads"), (int)G->inLate.load());   put(CFSTR("InputLateMaxFrames"), G->inLateMax.load());
         }
     }
     return d;
@@ -576,6 +588,8 @@ static OSStatus StartIO(AudioServerPlugInDriverRef, AudioObjectID obj, UInt32) {
     G->clock.rateHint = G->rate;
     G->clock.reset(kTimelineOffset, (double)HostNow(), tps);
     G->gotFirstClock = false;
+    G->hiWritten = 0; G->hiCaptured = 0; G->halWrote = false;
+    G->outLate = 0; G->inLate = 0; G->outLateMax = 0; G->inLateMax = 0;
 
     Engine::Options opt;
     opt.outFramesPerXfer = G->timing.outK; opt.outLeadMs = G->timing.outLead;
@@ -591,9 +605,18 @@ static OSStatus StartIO(AudioServerPlugInDriverRef, AudioObjectID obj, UInt32) {
         uint32_t first = std::min<uint32_t>(n, kRingFrames - (uint32_t)p);
         memcpy(G->inRing + p * 2, d, first * 8);
         if (n > first) memcpy(G->inRing, d + first * 2, (n - first) * 8);
+        G->hiCaptured.store((double)pos + kTimelineOffset + n, std::memory_order_release);
     };
     cb.output = [](float* d, uint32_t n, uint64_t pos) {
         uint64_t p = (pos + (uint64_t)kTimelineOffset) % kRingFrames;
+        if (G->halWrote.load(std::memory_order_acquire)) {
+            double need = (double)pos + kTimelineOffset + n, have = G->hiWritten.load(std::memory_order_acquire);
+            if (have < need) {
+                G->outLate++;
+                int sh = (int)std::min<double>(n, need - have);
+                int m = G->outLateMax.load(); while (sh > m && !G->outLateMax.compare_exchange_weak(m, sh)) {}
+            }
+        }
         float gain = VolumeGain();
         for (uint32_t i = 0; i < n; ++i) {
             float* r = G->outRing + ((p + i) % kRingFrames) * 2;
@@ -651,11 +674,20 @@ static OSStatus DoIOOperation(AudioServerPlugInDriverRef, AudioObjectID, AudioOb
         uint32_t first = std::min<uint32_t>(frames, kRingFrames - (uint32_t)p);
         memcpy(buf, G->inRing + p * 2, first * 8);
         if (frames > first) memcpy(buf + first * 2, G->inRing, (frames - first) * 8);
+        double need = cycle->mInputTime.mSampleTime + frames, have = G->hiCaptured.load(std::memory_order_acquire);
+        if (have > 0 && have < need) {
+            G->inLate++;
+            int sh = (int)std::min<double>(frames, need - have);
+            int m = G->inLateMax.load(); while (sh > m && !G->inLateMax.compare_exchange_weak(m, sh)) {}
+        }
     } else if (op == kAudioServerPlugInIOOperationWriteMix && stream == kObjStreamOut) {
         uint64_t p = (uint64_t)std::llround(cycle->mOutputTime.mSampleTime) % kRingFrames;
         uint32_t first = std::min<uint32_t>(frames, kRingFrames - (uint32_t)p);
         memcpy(G->outRing + p * 2, buf, first * 8);
         if (frames > first) memcpy(G->outRing, buf + first * 2, (frames - first) * 8);
+        double end = cycle->mOutputTime.mSampleTime + frames;
+        if (end > G->hiWritten.load(std::memory_order_relaxed)) G->hiWritten.store(end, std::memory_order_release);
+        G->halWrote.store(true, std::memory_order_release);
     }
     return 0;
 }
