@@ -15,6 +15,7 @@
 //                                --implicit  force implicit feedback (mirror capture packet sizes)
 //                                --out K L   playback: K ms per transfer, kept L ms ahead of the bus (default 2 8)
 //                                --in  K N   capture:  K ms per transfer, N transfers queued (default 4 8)
+//                                --late-fill Q F  EXPERIMENTAL: queue Q ms ahead, fill F ms before the bus
 #import <Foundation/Foundation.h>
 #include "UA25USB.h"
 #include <atomic>
@@ -106,6 +107,10 @@ static bool StartRun(Run& r, Engine::Callbacks cb) {
     cb.event = [&r](const std::string& m) { std::lock_guard<std::mutex> g(r.lk); r.events.push_back(m); };
     std::string err;
     if (!r.eng.Start(r.dev, r.cfg, r.opt, cb, &err)) { fprintf(stderr, "start failed: %s\n", err.c_str()); return false; }
+    if (r.opt.lateFill)
+        printf("Streaming at %u Hz. EXPERIMENTAL late fill: %u ms transfers queued %u ms ahead, filled %u ms before the bus; capture %u x %u ms. Ctrl-C to stop.\n",
+               r.cfg.rate(), r.opt.outFramesPerXfer, r.opt.queueAheadMs, r.opt.fillLeadMs, r.opt.inXfers, r.opt.inFramesPerXfer);
+    else
     printf("Streaming at %u Hz (%s packet sizing). Playback %u ms transfers kept %u ms ahead (RT feeder), capture %u x %u ms. Ctrl-C to stop.\n",
            r.cfg.rate(), r.eng.UsingImplicitFeedback() ? "implicit-feedback" : "Roland nominal",
            r.opt.outFramesPerXfer, r.opt.outLeadMs, r.opt.inXfers, r.opt.inFramesPerXfer);
@@ -130,6 +135,10 @@ static void PrintStats(Run& r, int sec) {
     printf("        completion late (max): in %lld ms  out %lld ms   pool exhausted %llu  RT %s, late wake-ups %llu  max enqueue %.0f us, max feeder pass %.0f us\n",
            (long long)s.maxInLateMs, (long long)s.maxOutLateMs, s.poolExhausted, s.rtThread ? "yes" : "NO", s.rtLateWakeups, s.maxEnqueueUs, s.maxTopUpUs);
     printf("        enqueue calls %llu: >1 ms %llu, >5 ms %llu\n", s.enqueueCalls, s.enqueueOver1ms, s.enqueueOver5ms);
+    if (r.opt.lateFill)
+        printf("        late fill: misses %llu, closest fill %lld ms before the bus, queue stayed >= %lld ms ahead\n",
+               s.fillMisses, s.minFillSlackFrames == INT64_MAX ? -1LL : (long long)s.minFillSlackFrames,
+               s.minQueueAheadMs == INT64_MAX ? -1LL : (long long)s.minQueueAheadMs);
     if (s.firstInError || s.firstOutError) printf("        first frame error: in 0x%08x  out 0x%08x\n", s.firstInError, s.firstOutError);
     FlushEvents(r);
 }
@@ -336,7 +345,7 @@ static int CmdMidiLoop(int count, int note) {
 static void Usage() {
     fprintf(stderr,
         "ua25tool — Roland/EDIROL UA-25 (ADVANCE mode) USB bench tool\n"
-        "  ua25tool [--nominal|--implicit] [--out K LEAD] [--in K N] <command>\n"
+        "  ua25tool [--nominal|--implicit] [--out K LEAD] [--in K N] [--late-fill QUEUE FILL] <command>\n"
         "  info | stats [sec] | tone [sec] [hz] [dBFS] | record <file.wav> [sec]\n"
         "  loopback [sec] | thru <left|right|both> <on|off>\n"
         "  midi-monitor [sec] | midi-send <hex...> | midi-loop [count] [note]  (cable OUT->IN)\n"
@@ -352,6 +361,7 @@ int main(int argc, char** argv) {
             if (!strcmp(argv[i], "--nominal")) r.opt.sizing = Engine::Options::Sizing::Nominal;
             else if (!strcmp(argv[i], "--implicit")) r.opt.sizing = Engine::Options::Sizing::Implicit;
             else if (!strcmp(argv[i], "--out") && i + 2 < argc) { r.opt.outFramesPerXfer = (uint32_t)atoi(argv[++i]); r.opt.outLeadMs = (uint32_t)atoi(argv[++i]); }
+            else if (!strcmp(argv[i], "--late-fill") && i + 2 < argc) { r.opt.lateFill = true; r.opt.queueAheadMs = (uint32_t)atoi(argv[++i]); r.opt.fillLeadMs = (uint32_t)atoi(argv[++i]); }
             else if (!strcmp(argv[i], "--in") && i + 2 < argc)  { r.opt.inFramesPerXfer = (uint32_t)atoi(argv[++i]); r.opt.inXfers = (uint32_t)atoi(argv[++i]); }
             else { Usage(); return 2; }
         }

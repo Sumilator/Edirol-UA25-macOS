@@ -63,7 +63,13 @@ public:
         uint32_t outFramesPerXfer = 2, outLeadMs = 8;
         // Capture is completion-driven: inXfers transfers of inFramesPerXfer x 1 ms stay queued.
         uint32_t inFramesPerXfer  = 4, inXfers  = 8;
-        uint32_t outQueueMs() const { return outLeadMs; }
+        uint32_t outQueueMs() const { return lateFill ? fillLeadMs : outLeadMs; }
+        // Experimental "queue ahead, fill late": an enqueue thread keeps silent transfers
+        // queueAheadMs ahead of the bus; a real-time fill thread writes the audio into the
+        // already-queued buffers fillLeadMs before they go out. Kernel enqueue stalls then no
+        // longer limit latency. Requires nominal packet sizing (the UA-25's adaptive endpoint).
+        bool     lateFill = false;
+        uint32_t queueAheadMs = 40, fillLeadMs = 3;
         // Playback packet sizing. Auto: Roland's nominal pattern when the playback endpoint is
         // adaptive (the UA-25's is), implicit feedback (mirror capture sizes) when it is async.
         enum class Sizing { Auto, Nominal, Implicit } sizing = Sizing::Auto;
@@ -79,6 +85,9 @@ public:
         int64_t  maxInLateMs = 0, maxOutLateMs = 0;  // worst completion delivery delay after a transfer's last frame
         uint64_t poolExhausted = 0, rtLateWakeups = 0; bool rtThread = false;
         double   maxEnqueueUs = 0, maxTopUpUs = 0;     // worst kernel enqueue call / whole feeder pass
+        uint64_t fillMisses = 0;                       // late-fill: transfers that went out before being filled
+        int64_t  minFillSlackFrames = INT64_MAX;       // late-fill: frames between filling and the bus
+        int64_t  minQueueAheadMs = INT64_MAX;          // late-fill: how far ahead the enqueue thread stayed
         uint64_t enqueueCalls = 0, enqueueOver1ms = 0, enqueueOver5ms = 0;
     };
 
