@@ -149,6 +149,13 @@ static CFDictionaryRef SettingsDict(bool withStatus) {
             auto st = G->engine.GetStats();
             put(CFSTR("InErrors"), (int)st.inErrors); put(CFSTR("OutErrors"), (int)st.outErrors);
             put(CFSTR("Resyncs"), (int)st.resyncs); put(CFSTR("FeedbackUnderruns"), (int)st.fbUnderruns);
+            put(CFSTR("SkippedFrames"), (int)st.skippedFrames);
+            put(CFSTR("RTThread"), st.rtThread ? 1 : 0); put(CFSTR("RTLateWakeups"), (int)st.rtLateWakeups);
+            put(CFSTR("MaxEnqueueUs"), (int)st.maxEnqueueUs); put(CFSTR("MaxFeederUs"), (int)st.maxTopUpUs);
+            put(CFSTR("EnqueueOver1ms"), (int)st.enqueueOver1ms); put(CFSTR("EnqueueOver5ms"), (int)st.enqueueOver5ms);
+            put(CFSTR("MinOutSlackMs"), st.minOutSlack == INT64_MAX ? -1 : (int)st.minOutSlack);
+            put(CFSTR("MaxInLateMs"), (int)st.maxInLateMs); put(CFSTR("MaxOutLateMs"), (int)st.maxOutLateMs);
+            put(CFSTR("PoolExhausted"), (int)st.poolExhausted);
             put(CFSTR("ClockDiscontinuities"), (int)G->clock.discontinuities());
             put(CFSTR("OutputLateReads"), (int)G->outLate.load()); put(CFSTR("OutputLateMaxFrames"), G->outLateMax.load());
             put(CFSTR("InputLateReads"), (int)G->inLate.load());   put(CFSTR("InputLateMaxFrames"), G->inLateMax.load());

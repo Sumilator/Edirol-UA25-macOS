@@ -66,6 +66,12 @@ static void Show(AudioObjectID dev) {
     if (Int(d, "Running"))
         printf("  Stream counters      : in-errors %d, out-errors %d, resyncs %d, feedback underruns %d, clock jumps %d\n",
                Int(d, "InErrors"), Int(d, "OutErrors"), Int(d, "Resyncs"), Int(d, "FeedbackUnderruns"), Int(d, "ClockDiscontinuities"));
+    if (Int(d, "Running")) {
+        printf("  Playback feeder      : real-time %s, late wake-ups %d, skipped %d frames, worst slack %d ms, pool exhausted %d\n",
+               Int(d, "RTThread") ? "YES" : "NO", Int(d, "RTLateWakeups"), Int(d, "SkippedFrames"), Int(d, "MinOutSlackMs"), Int(d, "PoolExhausted"));
+        printf("  USB enqueue          : worst %d us (feeder pass %d us), >1 ms %d, >5 ms %d; completions late up to in %d / out %d ms\n",
+               Int(d, "MaxEnqueueUs"), Int(d, "MaxFeederUs"), Int(d, "EnqueueOver1ms"), Int(d, "EnqueueOver5ms"), Int(d, "MaxInLateMs"), Int(d, "MaxOutLateMs"));
+    }
     if (Int(d, "Running"))
         printf("  Late ring accesses   : output %d (worst %d frames), input %d (worst %d frames)   <- clicks if non-zero\n",
                Int(d, "OutputLateReads"), Int(d, "OutputLateMaxFrames"), Int(d, "InputLateReads"), Int(d, "InputLateMaxFrames"));
