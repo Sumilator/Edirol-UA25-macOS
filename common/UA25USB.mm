@@ -646,6 +646,8 @@ bool MidiPort::Open(const DeviceSummary& dev, const ConfigInfo& cfg, std::functi
     d->txBuf = nil;   // playback buffers are allocated per send at the exact size
     d->enc.reset();
     for (size_t i = 0; i < d->rxBufs.size(); ++i) d->submitRx(i);
+    // Measured on hardware: the first message sent straight after SET_INTERFACE is lost.
+    usleep(50 * 1000);
     return true;
 }
 

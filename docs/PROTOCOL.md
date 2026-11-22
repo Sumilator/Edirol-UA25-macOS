@@ -128,12 +128,18 @@ wLength       = 0
 
 For IDs 4 and 5 the control value is a *mute* (1 = muted). The driver sends `0x8000|sel`
 when the value is 0 (pass-through enabled) and `sel` when it is 1. Both are created muted,
-i.e. pass-through **off**. The "pass-through = input monitor" meaning comes from
-CoreAudio's usage codes. Run `ua25tool thru` to confirm on the hardware.
+i.e. pass-through **off**.
+
+**Verified on hardware (2026-11-22, fw 1.07):** with the front-panel monitor switch *off*
+direct, `0x8001`/`0x8002` route the inputs to the outputs and headphones (hardware direct
+monitoring under host control), and `0x0001`/`0x0002` turn that off.
 
 ## 6. MIDI
 
 - Interface 2 alt 1: bulk OUT 0x03 and **interrupt IN 0x84** (bInterval 1).
+- Measured: the first message sent immediately after SET_INTERFACE(IF2, alt 1) is
+  dropped; everything after it is reliable (OUT→IN loopback, 9/10 then 4/5, with only the
+  first missing). The driver waits 50 ms after opening the port.
 - Payload is **standard USB-MIDI 1.0 event packets**: 4 bytes,
   `header = (cable << 4) | CIN`. Roland's `CCvMidiOut::Voice3` writes `status>>4 | cable`,
   `Com2` writes CIN 0x2, and SysEx uses CIN 0x4/0x5/0x6/0x7. This matches Linux's
