@@ -225,6 +225,13 @@ struct Engine::Impl {
     NominalScheduler nomOut, nomIn;
     FeedbackFifo fb;
     double tpf = 0;                 // nominal host ticks per 1 ms USB frame
+    uint64_t f0 = 0;                // first USB frame of the stream (timeline sample 0)
+    // Playback timeline position of the start of USB frame f, for nominal packet sizing.
+    // Derived from the frame number rather than accumulated, so skipped or failed transfers
+    // can never shift playback relative to the capture timeline (v0.1.12 bug: a failed
+    // enqueue advanced the position but not the frame -> permanent offset -> distortion).
+    // floor((f - f0) * rate / 1000) reproduces Roland's 44/45 pattern exactly.
+    uint64_t posForFrame(uint64_t f) const { return f <= f0 ? 0 : (uint64_t)(((unsigned __int128)(f - f0) * rate) / 1000); }
     std::vector<float> tmp;
     Stats st;
 
@@ -333,7 +340,12 @@ struct Engine::Impl {
         uint8_t* dst = (uint8_t*)x.data.mutableBytes;
         uint32_t maxF = mpOut / kBytesPerFrame;
         for (uint32_t i = 0; i < kOut; ++i) {
-            uint32_t n = std::min(nextOutCount(), maxF);
+            uint32_t n;
+            if (implicitFb && pIn) n = std::min(nextOutCount(), maxF);
+            else {                                       // nominal: position is a function of the frame
+                posOut = posForFrame(firstFrame + i);
+                n = std::min((uint32_t)(posForFrame(firstFrame + i + 1) - posOut), maxF);
+            }
             if (cb.output) cb.output(tmp.data(), n, posOut); else std::fill(tmp.begin(), tmp.begin() + n * 2, 0.f);
             FloatToS24(tmp.data(), dst, (size_t)n * 2);
             dst += n * kBytesPerFrame;                 // playback data is packed by requestCount
@@ -349,7 +361,7 @@ struct Engine::Impl {
         uint64_t fn; double t; readFrameClock(fn, t);
         if (nextOutFrame < fn + 2) {                   // we fell behind the bus: skip ahead
             uint64_t now = fn + 2;
-            for (uint64_t f = nextOutFrame; f < now; ++f) posOut += nomOut.next();
+            if (implicitFb && pIn) { for (uint64_t f = nextOutFrame; f < now; ++f) posOut += nomOut.next(); }
             st.skippedFrames += now - nextOutFrame;
             st.resyncs++;
             nextOutFrame = now;
@@ -381,7 +393,9 @@ struct Engine::Impl {
                 outPending--;
                 st.outErrors++;
                 if (st.firstOutError == 0) st.firstOutError = (uint32_t)(e ? e.code : kIOReturnError);
-                nextOutFrame = fn + 2 + kOut;           // try again from a safe frame next wake-up
+                // Retry from a safe frame, measured *now* (fn may be stale after a long stall).
+                // The fill is redone for the new frame, so the position stays tied to the frame.
+                nextOutFrame = std::max(nextOutFrame, currentFrame() + 2);
                 st.resyncs++;
                 return;
             }
@@ -514,6 +528,7 @@ bool Engine::Start(const DeviceSummary& dev, const ConfigInfo& cfg, const Option
     __block bool ok = true;
     dispatch_sync(m.q, ^{
         uint64_t f0 = [clk frameNumberWithTime:nullptr] + 4 + std::max(m.kOut, m.kIn);   // first frame both directions start on
+        m.f0 = f0;
         m.tpf = HostTicksPerSecond() / 1000.0;
         m.nextOutFrame = m.nextInFrame = f0;
         m.posOut = m.posIn = 0;
