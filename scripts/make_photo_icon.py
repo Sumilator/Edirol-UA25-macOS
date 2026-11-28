@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build a local-only app icon from a photo of the UA-25.
 
-    python3 scripts/make_photo_icon.py ~/Pictures/ua25.png [--no-wave]
+    python3 scripts/make_photo_icon.py ~/Pictures/ua25.png [--no-wave | --title UA-25]
 
 Writes app/icon/AppIcon.local.icns, which is git-ignored and which the Makefile
 uses in place of AppIcon.icns. Delete it to go back to the drawn icon.
@@ -20,6 +20,11 @@ BG = '''<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024">
 <filter id="g" x="-20%" y="-50%" width="140%" height="200%"><feGaussianBlur stdDeviation="10" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>
 <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)"/>
 WAVE</svg>'''
+# model name in a wide bold oblique grotesque, proportioned like the front-panel lettering
+# (measured: overall width ~4.9x cap height). Helvetica on macOS; TeX Gyre Heros elsewhere.
+TITLE = ('<text transform="translate(512 312) scale(1.25 1)" text-anchor="middle" '
+         'font-family="Helvetica Neue, Helvetica, TeX Gyre Heros, Arial" font-weight="bold" '
+         'font-style="italic" font-size="170" letter-spacing="4" fill="url(#w)" filter="url(#g)">{}</text>')
 WAVE = ('<path d="M190 250 C 240 250, 260 170, 320 170 S 400 320, 460 320 S 530 160, 590 160 '
         'S 660 310, 720 290 S 790 240, 834 242" fill="none" stroke="url(#w)" stroke-width="22" '
         'stroke-linecap="round" filter="url(#g)"/>')
@@ -27,12 +32,16 @@ WAVE = ('<path d="M190 250 C 240 250, 260 170, 320 170 S 400 320, 460 320 S 530 
 def run(*a): subprocess.run(list(a), check=True)
 
 def main():
-    args = [a for a in sys.argv[1:] if not a.startswith('--')]
+    argv = sys.argv[1:]
+    title = None
+    if '--title' in argv:
+        i = argv.index('--title'); title = argv[i + 1]; del argv[i:i + 2]
+    wave = '--no-wave' not in argv
+    args = [a for a in argv if not a.startswith('--')]
     if len(args) != 1: sys.exit(__doc__)
-    wave = '--no-wave' not in sys.argv
     with tempfile.TemporaryDirectory() as t:
         bg_svg, bg, cut, full = (os.path.join(t, n) for n in ('bg.svg', 'bg.png', 'cut.png', 'full.png'))
-        open(bg_svg, 'w').write(BG.replace('WAVE', WAVE if wave else ''))
+        open(bg_svg, 'w').write(BG.replace('WAVE', TITLE.format(title) if title else WAVE if wave else ''))
         run('rsvg-convert', '-w', '1024', '-h', '1024', bg_svg, '-o', bg)
         # remove the flat background by flood-filling from all four corners
         corner = subprocess.run([IM, args[0], '-format', '%[pixel:p{0,0}]', 'info:'],
@@ -40,7 +49,7 @@ def main():
         run(IM, args[0], '-alpha', 'set', '-bordercolor', corner, '-border', '2',
             '-fuzz', '2%', '-fill', 'none', '-draw', 'color 0,0 floodfill', '-shave', '2x2',
             '-trim', '+repage', '-resize', '800x620', cut)
-        gravity_off = '+0+50' if wave else '+0+0'
+        gravity_off = '+0+50' if (wave or title) else '+0+0'
         run(IM, bg, '(', cut, '(', '+clone', '-background', 'black', '-shadow', '60x16+0+18', ')',
             '+swap', '-background', 'none', '-layers', 'merge', '+repage', ')',
             '-gravity', 'center', '-geometry', gravity_off, '-composite',
