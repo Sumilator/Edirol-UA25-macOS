@@ -93,14 +93,17 @@ static Timing ComputeTiming(UInt32 rate, const Settings& s) {
     // 8 ms lead gives zero errors with >= 6 ms worst-case slack. We read the ring when a frame
     // enters the lead window, so the HAL must have written it by then (+1 ms feeder period).
     t.outK = 2; t.outLead = 4 + (UInt32)std::ceil(kBufferStepMs[idx]);
-    // +4 ms margin for HAL wake-up jitter and clock-estimate phase error (v0.1.10 had +1 ms
-    // and clicked; see OutputLateReads in ua25ctl to verify on a given machine).
-    t.outSafety  = (UInt32)std::ceil((t.outLead + t.outK + 4) * msF);
+    // Margin between the HAL's write deadline and the moment we read the ring: covers late HAL
+    // IO cycles (heavy DAW sessions render late) and clock-estimate phase error. Like Roland's
+    // "Audio Buffer Size" (which set IOAudio's sample offset), it follows the buffer step, with
+    // a 4 ms floor. (v0.1.10: +1 ms clicked; v0.1.18: fixed +4 ms glitched under heavy load.)
+    double margin = std::max(4.0, kBufferStepMs[idx]);
+    t.outSafety  = (UInt32)std::ceil((t.outLead + t.outK + margin) * msF);
     if (s.lowLatency) {
         // Late fill: transfers are queued 40 ms ahead and filled 3 ms (+ buffer step) before
         // the bus, so the HAL must have written a frame by then (+4 ms margin as above).
         t.lateFill = 1; t.queueAhead = 40; t.fillLead = 2 + (UInt32)std::ceil(kBufferStepMs[idx] / 2.0);
-        t.outSafety = (UInt32)std::ceil((t.fillLead + t.outK + 4) * msF);
+        t.outSafety = (UInt32)std::ceil((t.fillLead + t.outK + margin) * msF);
     }
     // Capture: 4 ms transfers. Data reaches us one transfer later plus completion delivery
     // delay, measured up to ~12 ms on an M1. Recording Margin (Roland's term) adds to that.
