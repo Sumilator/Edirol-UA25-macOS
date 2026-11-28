@@ -17,7 +17,7 @@ from fontTools.pens.recordingPen import RecordingPen
 FONT = sys.argv[1] if len(sys.argv) > 1 else \
     '/usr/share/texmf/fonts/opentype/public/tex-gyre/texgyreheros-bold.otf'
 TEXT = 'UA-25'
-WIDTH = 600            # rendered ink width in icon pixels (1024 canvas)
+WIDTH = 740            # rendered ink width in icon pixels (1024 canvas)
 XSCALE = 1.25          # widen like the front-panel lettering
 TRACK = 0.02           # extra letter spacing, fraction of em
 # one slant per letter (a varying slant inside a letter fans it out and reads as

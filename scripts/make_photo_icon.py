@@ -76,7 +76,7 @@ def main():
                 cap = float(vb) - 40
             else:
                 cap = 0.72 * 170
-            gap = 60
+            gap = 84
             top = 512 - (cap + gap + h) / 2
             baseline = top + cap
             gravity_off = '%+d%+d' % (0, round(baseline + gap + h / 2 - 512))
