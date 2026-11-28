@@ -19,12 +19,12 @@ IM = 'magick' if subprocess.run(['which', 'magick'], capture_output=True).return
 BG = '''<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024">
 <defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2b3445"/><stop offset="1" stop-color="#121722"/></linearGradient>
 <linearGradient id="w" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#35d0ff"/><stop offset="1" stop-color="#8a7dff"/></linearGradient>
-<linearGradient id="sl" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#2db84d" stop-opacity="0"/><stop offset="1" stop-color="#2db84d" stop-opacity="0.75"/></linearGradient>
-<linearGradient id="tg" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#e3261f"/><stop offset="0.06" stop-color="#e3261f"/><stop offset="0.19" stop-color="#f2a31b"/><stop offset="0.33" stop-color="#2db84d"/><stop offset="1" stop-color="#1f9e45"/></linearGradient>
+<linearGradient id="sl" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#2db84d" stop-opacity="0"/><stop offset="1" stop-color="#2db84d" stop-opacity="1"/></linearGradient>
+<linearGradient id="tg" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#e3261f"/><stop offset="0.05" stop-color="#e3261f"/><stop offset="0.16" stop-color="#f2971b"/><stop offset="0.27" stop-color="#f7d11e"/><stop offset="0.36" stop-color="#e4d625"/><stop offset="0.47" stop-color="#2db84d"/><stop offset="1" stop-color="#1f9e45"/></linearGradient>
 <filter id="g" x="-20%" y="-50%" width="140%" height="200%"><feGaussianBlur stdDeviation="10" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>
 <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)"/>
 WAVE</svg>'''
-# red (stop: the abandoned driver) through amber to green (go) by the middle of the A.
+# red (stop: the abandoned driver) through amber and yellow (the A) to green (go).
 # model name in a wide bold oblique grotesque, proportioned like the front-panel lettering
 # (measured: overall width ~4.9x cap height). Helvetica on macOS; TeX Gyre Heros elsewhere.
 TITLE = ('<text transform="translate(512 312) scale(1.25 1)" text-anchor="middle" '
@@ -32,7 +32,7 @@ TITLE = ('<text transform="translate(512 312) scale(1.25 1)" text-anchor="middle
          'font-style="italic" font-size="170" letter-spacing="4" fill="url(#tg)" filter="url(#g)">{}</text>')
 TITLE_ART = ('<g transform="translate(512 312)" filter="url(#g)">{}'
              '<path fill="url(#tg)" d="{}"/></g>')
-SPEED = '<path fill="url(#sl)" d="{}"/>'
+SPEED = '<path fill="url(#sl)" opacity="{}" d="{}"/>'
 
 WAVE = ('<path d="M190 250 C 240 250, 260 170, 320 170 S 400 320, 460 320 S 530 160, 590 160 '
         'S 660 310, 720 290 S 790 240, 834 242" fill="none" stroke="url(#w)" stroke-width="22" '
@@ -50,7 +50,7 @@ def main():
         import re
         svg = open(os.path.join(ICON, 'UA25-title.svg')).read()
         title_d = re.search(r'id="title" d="([^"]+)"', svg).group(1)
-        speed = ''.join(SPEED.format(d) for d in re.findall(r'class="speed" d="([^"]+)"', svg))
+        speed = ''.join(SPEED.format(o, d) for o, d in re.findall(r'class="speed" opacity="([^"]+)" d="([^"]+)"', svg))
         art = (speed, title_d)
         argv.remove('--title-art')
     wave = '--no-wave' not in argv
