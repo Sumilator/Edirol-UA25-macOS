@@ -302,7 +302,7 @@ struct Engine::Impl {
             if (bad || c == 0 || c > mpIn / kBytesPerFrame) {
                 st.inErrors++;
                 if (st.firstInError == 0) st.firstInError = (uint32_t)f.status;
-                c = nomIn.next();
+                c = std::min(nomIn.next(), mpIn / kBytesPerFrame);   // never past tmp, even with a bogus descriptor
                 std::fill(tmp.begin(), tmp.begin() + c * 2, 0.f);
             } else {
                 nomIn.next();   // keep nominal phase in step
@@ -569,6 +569,7 @@ bool Engine::Start(const DeviceSummary& dev, const ConfigInfo& cfg, const Option
     m.cfg = cfg; m.opt = opt; m.cb = cb; m.st = Stats{};
     m.rate = cfg.rate();
     if (!m.rate) { if (err) *err = "unknown sample rate"; return false; }
+    { std::string why; if (!ValidateFormat(cfg, &why)) { if (err) *err = "unsupported device format: " + why; return false; } }
     if (!m.q) {
         dispatch_queue_attr_t a = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
         m.q = dispatch_queue_create("com.sumilator.ua25.usb.capture", a);
@@ -709,7 +710,7 @@ struct MidiPort::Impl {
         uint64_t now = HostNow();
         if (status == kIOReturnSuccess && bytes >= 4) {
             uint8_t midi[256];
-            size_t n = UsbMidiDecode((const uint8_t*)rxBufs[i].mutableBytes, bytes, midi, sizeof midi);
+            size_t n = UsbMidiDecode((const uint8_t*)rxBufs[i].mutableBytes, std::min<NSUInteger>(bytes, rxBufs[i].length), midi, sizeof midi);
             if (n && rx) rx(midi, n, now);
         } else if (status != kIOReturnSuccess && status != kIOReturnAborted) {
             NSError* e = nil;

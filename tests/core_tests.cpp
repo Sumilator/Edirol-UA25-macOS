@@ -34,6 +34,12 @@ int main() {
         CHECK(ci.out.rate == rate && ci.in.rate == rate && ci.in.rateFromDescriptor);
         CHECK(ci.midi.epIn == 0x84 && ci.midi.epOut == 0x03);
         CHECK(RateFromMaxPacket(mp) == rate);
+        CHECK(ValidateFormat(ci));
+        // a device that only pretends to be a UA-25 must be refused
+        ConfigInfo bad = ci; bad.in.rate = bad.out.rate = 16000000; CHECK(!ValidateFormat(bad));
+        bad = ci; bad.in.channels = 8; CHECK(!ValidateFormat(bad));
+        bad = ci; bad.out.maxPacket = 0; CHECK(!ValidateFormat(bad));
+        bad = ci; bad.out.rate = 44100; bad.in.rate = 96000; CHECK(!ValidateFormat(bad));
     }
     // --- real UA-25 (fw 1.07, 48 kHz switch) configuration descriptor, captured 2026-11-21
     {
@@ -60,6 +66,7 @@ int main() {
         ConfigInfo ci;
         CHECK(sizeof real == 155);
         CHECK(ParseConfig(real, sizeof real, ci));
+        CHECK(ValidateFormat(ci));   // the real unit passes the spoof check
         CHECK(ci.out.present && ci.out.ep == 0x01 && ci.out.maxPacket == 320 && ci.out.rate == 48000 && ci.out.rateFromDescriptor);
         CHECK(ci.out.syncType() == 2);                         // playback: adaptive
         CHECK(ci.in.present && ci.in.ep == 0x82 && ci.in.maxPacket == 320 && ci.in.rate == 48000);

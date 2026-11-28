@@ -15,7 +15,7 @@
 
 namespace ua25 {
 
-constexpr const char* kVersion = "0.1.21";
+constexpr const char* kVersion = "0.1.22";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -145,6 +145,22 @@ inline bool ParseConfig(const uint8_t* d, size_t len, ConfigInfo& ci) {
     flush();
     if (ci.midi.present && (!ci.midi.epIn || !ci.midi.epOut)) ci.notes.push_back("MIDI interface missing an endpoint");
     return ci.out.present || ci.in.present;
+}
+
+// Reject anything that isn't what a real UA-25 reports in ADVANCE mode, so a device that
+// merely claims to be one (spoofed VID/PID) can't push the engine outside its buffers.
+inline bool ValidateFormat(const ConfigInfo& ci, std::string* why = nullptr) {
+    auto bad = [&](const char* m) { if (why) *why = m; return false; };
+    uint32_t r = ci.rate();
+    if (r != 44100 && r != 48000 && r != 96000) return bad("sample rate not 44.1/48/96 kHz");
+    for (const AudioIf* a : {&ci.out, &ci.in}) {
+        if (!a->present) continue;
+        if (a->rateFromDescriptor && (a->channels != 2 || a->subframe != 3 || a->bits != 24))
+            return bad("not 2-channel 24-bit");
+        if (a->rate && a->rate != r) return bad("input and output rates differ");
+        if (a->maxPacket < 6 || a->maxPacket > 1023) return bad("bad isochronous packet size");
+    }
+    return true;
 }
 
 // ---------------------------------------------------------------------------
