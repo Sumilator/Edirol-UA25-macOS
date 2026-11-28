@@ -17,10 +17,11 @@ IM = 'magick' if subprocess.run(['which', 'magick'], capture_output=True).return
 BG = '''<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024">
 <defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2b3445"/><stop offset="1" stop-color="#121722"/></linearGradient>
 <linearGradient id="w" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#35d0ff"/><stop offset="1" stop-color="#8a7dff"/></linearGradient>
-<linearGradient id="tg" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#8dff6a"/><stop offset="1" stop-color="#00b347"/></linearGradient>
+<linearGradient id="tg" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#e3261f"/><stop offset="0.06" stop-color="#e3261f"/><stop offset="0.19" stop-color="#f2a31b"/><stop offset="0.33" stop-color="#2db84d"/><stop offset="1" stop-color="#1f9e45"/></linearGradient>
 <filter id="g" x="-20%" y="-50%" width="140%" height="200%"><feGaussianBlur stdDeviation="10" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>
 <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)"/>
 WAVE</svg>'''
+# red (stop: the abandoned driver) through amber to green (go) by the middle of the A.
 # model name in a wide bold oblique grotesque, proportioned like the front-panel lettering
 # (measured: overall width ~4.9x cap height). Helvetica on macOS; TeX Gyre Heros elsewhere.
 TITLE = ('<text transform="translate(512 312) scale(1.25 1)" text-anchor="middle" '
