@@ -18,6 +18,8 @@
 #include <cmath>
 #include <mutex>
 #include <os/log.h>
+#include <sys/mman.h>
+#include <errno.h>
 #include "UA25USB.h"
 
 using namespace ua25;
@@ -102,12 +104,12 @@ static Timing ComputeTiming(UInt32 rate, const Settings& s) {
     if (s.lowLatency) {
         // Late fill: transfers are queued 40 ms ahead and filled 3 ms (+ buffer step) before
         // the bus, so the HAL must have written a frame by then (+4 ms margin as above).
-        t.lateFill = 1; t.queueAhead = 40; t.fillLead = 2 + (UInt32)std::ceil(kBufferStepMs[idx] / 2.0);
+        t.lateFill = 1; t.queueAhead = 100;   // deep queue: rides out ~100 ms system stalls t.fillLead = 2 + (UInt32)std::ceil(kBufferStepMs[idx] / 2.0);
         t.outSafety = (UInt32)std::ceil((t.fillLead + t.outK + margin) * msF);
     }
     // Capture: 4 ms transfers. Data reaches us one transfer later plus completion delivery
     // delay, measured up to ~12 ms on an M1. Recording Margin (Roland's term) adds to that.
-    t.inK = 4; t.inN = 8;
+    t.inK = 4; t.inN = 24;   // 96 ms of capture queued: depth costs no latency, survives long stalls
     t.inSafety   = (UInt32)std::ceil((t.inK + 12 + std::max(0, s.recMargin)) * msF);
     t.outLatency = RolandOutputHwLatency(rate);
     t.inLatency  = (UInt32)std::max(0, RolandInputHwLatency(rate) - s.recTiming);
@@ -741,6 +743,11 @@ static HRESULT QueryInterface(void* drv, REFIID iid, LPVOID* out) {
 
 extern "C" __attribute__((visibility("default"))) void* UA25_Create(CFAllocatorRef, CFUUIDRef typeUUID) {
     if (!CFEqual(typeUUID, kAudioServerPlugInTypeUUID)) return nullptr;
-    if (!G) G = new State();
+    if (!G) {
+        G = new State();
+        // Keep the rings and state resident: a page fault under memory pressure stalls the
+        // real-time path for tens of ms.
+        if (mlock(G, sizeof(State)) != 0) os_log(Log(), "mlock of driver state failed (%d)", errno);
+    }
     return gDriverRef;
 }

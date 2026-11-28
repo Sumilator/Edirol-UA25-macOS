@@ -15,7 +15,7 @@
 
 namespace ua25 {
 
-constexpr const char* kVersion = "0.1.19";
+constexpr const char* kVersion = "0.1.20";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -217,7 +217,10 @@ public:
         double s0, h0, tps; uint64_t seed; read(s0, h0, tps, seed);
         double pred = h0 + (sample - s0) * tps;
         double err = host - pred;
-        double limit = nominalTps_ * 2000.0;   // ~40-45 ms worth of samples
+        // Observations are self-consistent however late they are delivered (each one reads
+        // the frame counter), so only reset on a genuine jump. v0.1.19 reset at ~42 ms and
+        // turned long system stalls (77 ms seen under memory pressure) into timeline glitches.
+        double limit = nominalTps_ * rateHint * 0.25;   // 250 ms
         if (std::fabs(err) > limit) { reset(sample, host, nominalTps_); discontinuities_++; return; }
         // Rate: long baseline on raw observations (>= ~5 s), clamp to +-0.5 %.
         // Raw host times carry up to ~1 ms jitter, so this is only a coarse rate;

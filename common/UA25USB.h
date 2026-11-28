@@ -69,7 +69,7 @@ public:
         // already-queued buffers fillLeadMs before they go out. Kernel enqueue stalls then no
         // longer limit latency. Requires nominal packet sizing (the UA-25's adaptive endpoint).
         bool     lateFill = false;
-        uint32_t queueAheadMs = 40, fillLeadMs = 3;
+        uint32_t queueAheadMs = 100, fillLeadMs = 3;
         // Playback packet sizing. Auto: Roland's nominal pattern when the playback endpoint is
         // adaptive (the UA-25's is), implicit feedback (mirror capture sizes) when it is async.
         enum class Sizing { Auto, Nominal, Implicit } sizing = Sizing::Auto;

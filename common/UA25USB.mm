@@ -9,6 +9,7 @@
 #include <vector>
 #include <unistd.h>
 #include <pthread.h>
+#include <sys/mman.h>
 #include <mach/mach.h>
 #include <mach/thread_policy.h>
 
@@ -603,6 +604,7 @@ bool Engine::Start(const DeviceSummary& dev, const ConfigInfo& cfg, const Option
     }
     uint32_t maxFrames = std::max(m.mpOut, m.mpIn) / kBytesPerFrame + 2;
     m.tmp.assign(maxFrames * 2, 0.f);
+    mlock(m.tmp.data(), m.tmp.size() * sizeof(float));
     m.nomOut.reset(m.rate); m.nomIn.reset(m.rate); m.fb.clear();
 
     IOUSBHostObject* clk = m.ifIn ?: m.ifOut;
