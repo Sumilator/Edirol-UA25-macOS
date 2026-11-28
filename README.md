@@ -1,4 +1,4 @@
-# UA25-Native
+# Edirol-UA25-macOS (UA25-Native)
 
 A native (Apple Silicon and Intel) macOS driver for the **Roland/EDIROL UA-25 in ADVANCE
 mode**: 24-bit, 44.1/48/96 kHz, MIDI, hardware input pass-through, and Roland's
@@ -14,19 +14,35 @@ APIs. Nothing runs in the kernel.
 | — | `ua25tool` — bench tool that drives the hardware directly, for verification and calibration |
 
 All binaries are universal (arm64 + x86_64) and need macOS 11 or later. No kext, no
-reduced security, no SIP changes.
+reduced security, no SIP changes. Licence: MIT.
 
 How the protocol was recovered, with every constant traced to Roland's binaries:
 [`docs/PROTOCOL.md`](docs/PROTOCOL.md).
 
-## Status — read this first
+## Status
 
-This code has been **syntax-checked against the macOS 11.3 SDK headers for arm64 and
-x86_64**, and the platform-independent core (descriptor parser, S24 conversion, Roland's
-packet scheduler, clock estimator, USB-MIDI codec) has unit tests that pass. It has **not
-yet been built with Xcode, or run against a UA-25**. Expect to fix small things on the
-first real build. The bring-up order below is designed so each assumption is tested on
-its own before the next layer goes on top.
+Working on real hardware: UA-25 firmware 1.07 on an M1 MacBook Pro (macOS 15.8),
+tested November 2026.
+
+| | Result |
+|---|---|
+| Audio, 24-bit / 48 kHz (ADVANCE mode) | Stable in a heavy Reaper session (VST/AU synth, many plugins): 0 USB errors, 0 resyncs |
+| Latency calibration | Measured round trip 152–153 frames at 48 kHz, matching Roland's own delay model to the sample |
+| Default buffer (7 ms) | Clean in standard mode. Low-latency mode at 7 ms: about 15 ms driver output latency |
+| MIDI IN / OUT | Working (OUT→IN loopback; notes, velocities, aftertouch) |
+| Input pass-through (vendor request 0x40/0x02) | Verified: controls the hardware direct monitor from the computer |
+| 44.1 / 96 kHz | Should work (rate is read from the descriptors) but not yet tested |
+| Intel Macs | Universal build; not yet tested on Intel hardware |
+
+Things that matter in practice:
+
+- **Memory pressure causes dropouts.** On an 8 GB Mac with a big browser session open, the
+  system stalled user-space threads for 40–80 ms. Low-latency mode's 100 ms queue rides out
+  most of that, but keeping memory pressure green is the real fix.
+- **Don't combine direct monitoring with a loopback cable.** The monitor switch (or
+  pass-through) plus an OUT→IN cable is a hardware feedback loop, and it sounds like clicks.
+- If you hear clicks, check **Late ring accesses** in the settings app or `ua25ctl`. If it
+  climbs, raise the Audio Buffer Size one step.
 
 ## Build
 
