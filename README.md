@@ -1,4 +1,6 @@
-<img src="app/icon/AppIcon-preview.png" width="128" align="right" alt="UA-25 Driver icon">
+<p align="center">
+  <img src="app/icon/AppIcon-preview.png" width="160" alt="UA-25 Driver icon">
+</p>
 
 # Edirol-UA25-macOS (UA25-Native)
 
