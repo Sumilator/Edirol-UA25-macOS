@@ -17,6 +17,7 @@ IM = 'magick' if subprocess.run(['which', 'magick'], capture_output=True).return
 BG = '''<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024">
 <defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2b3445"/><stop offset="1" stop-color="#121722"/></linearGradient>
 <linearGradient id="w" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#35d0ff"/><stop offset="1" stop-color="#8a7dff"/></linearGradient>
+<linearGradient id="tg" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#8dff6a"/><stop offset="1" stop-color="#00b347"/></linearGradient>
 <filter id="g" x="-20%" y="-50%" width="140%" height="200%"><feGaussianBlur stdDeviation="10" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>
 <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)"/>
 WAVE</svg>'''
@@ -24,7 +25,7 @@ WAVE</svg>'''
 # (measured: overall width ~4.9x cap height). Helvetica on macOS; TeX Gyre Heros elsewhere.
 TITLE = ('<text transform="translate(512 312) scale(1.25 1)" text-anchor="middle" '
          'font-family="Helvetica Neue, Helvetica, TeX Gyre Heros, Arial" font-weight="bold" '
-         'font-style="italic" font-size="170" letter-spacing="4" fill="url(#w)" filter="url(#g)">{}</text>')
+         'font-style="italic" font-size="170" letter-spacing="4" fill="url(#tg)" filter="url(#g)">{}</text>')
 WAVE = ('<path d="M190 250 C 240 250, 260 170, 320 170 S 400 320, 460 320 S 530 160, 590 160 '
         'S 660 310, 720 290 S 790 240, 834 242" fill="none" stroke="url(#w)" stroke-width="22" '
         'stroke-linecap="round" filter="url(#g)"/>')
