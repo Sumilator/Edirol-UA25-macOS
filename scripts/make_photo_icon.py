@@ -40,7 +40,7 @@ def main():
         run(IM, args[0], '-alpha', 'set', '-bordercolor', corner, '-border', '2',
             '-fuzz', '2%', '-fill', 'none', '-draw', 'color 0,0 floodfill', '-shave', '2x2',
             '-trim', '+repage', '-resize', '800x620', cut)
-        gravity_off = '+0+80' if wave else '+0+0'
+        gravity_off = '+0+50' if wave else '+0+0'
         run(IM, bg, '(', cut, '(', '+clone', '-background', 'black', '-shadow', '60x16+0+18', ')',
             '+swap', '-background', 'none', '-layers', 'merge', '+repage', ')',
             '-gravity', 'center', '-geometry', gravity_off, '-composite',
