@@ -18,7 +18,10 @@ cp -R build/UA25Settings.app "$B/root/Applications/UA-25 Driver Settings.app"
 # Install exactly where we say: stop Installer "relocating" bundles to copies it finds elsewhere
 pkgbuild --analyze --root "$B/root" "$B/components.plist" >/dev/null
 i=0; while /usr/libexec/PlistBuddy -c "Print :$i" "$B/components.plist" >/dev/null 2>&1; do
-  /usr/libexec/PlistBuddy -c "Set :$i:BundleIsRelocatable false" "$B/components.plist"; i=$((i+1)); done
+  /usr/libexec/PlistBuddy -c "Set :$i:BundleIsRelocatable false" "$B/components.plist" 2>/dev/null ||
+    /usr/libexec/PlistBuddy -c "Add :$i:BundleIsRelocatable bool false" "$B/components.plist"
+  i=$((i+1)); done
+/usr/libexec/PlistBuddy -c "Print" "$B/components.plist"
 
 pkgbuild --root "$B/root" --component-plist "$B/components.plist" --identifier "$ID" \
          --version "$VERSION" --scripts pkg/scripts --install-location / "$B/UA25-component.pkg"
