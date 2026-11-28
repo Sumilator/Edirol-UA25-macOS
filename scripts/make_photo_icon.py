@@ -19,6 +19,7 @@ IM = 'magick' if subprocess.run(['which', 'magick'], capture_output=True).return
 BG = '''<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024">
 <defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2b3445"/><stop offset="1" stop-color="#121722"/></linearGradient>
 <linearGradient id="w" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#35d0ff"/><stop offset="1" stop-color="#8a7dff"/></linearGradient>
+<linearGradient id="sl" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#2db84d" stop-opacity="0"/><stop offset="1" stop-color="#2db84d" stop-opacity="0.75"/></linearGradient>
 <linearGradient id="tg" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#e3261f"/><stop offset="0.06" stop-color="#e3261f"/><stop offset="0.19" stop-color="#f2a31b"/><stop offset="0.33" stop-color="#2db84d"/><stop offset="1" stop-color="#1f9e45"/></linearGradient>
 <filter id="g" x="-20%" y="-50%" width="140%" height="200%"><feGaussianBlur stdDeviation="10" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>
 <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)"/>
@@ -29,7 +30,10 @@ WAVE</svg>'''
 TITLE = ('<text transform="translate(512 312) scale(1.25 1)" text-anchor="middle" '
          'font-family="Helvetica Neue, Helvetica, TeX Gyre Heros, Arial" font-weight="bold" '
          'font-style="italic" font-size="170" letter-spacing="4" fill="url(#tg)" filter="url(#g)">{}</text>')
-TITLE_ART = ('<path transform="translate(512 312)" fill="url(#tg)" filter="url(#g)" d="{}"/>')
+TITLE_ART = ('<g transform="translate(512 312)" filter="url(#g)">{}'
+             '<path fill="url(#tg)" d="{}"/></g>')
+SPEED = '<path fill="url(#sl)" d="{}"/>'
+
 WAVE = ('<path d="M190 250 C 240 250, 260 170, 320 170 S 400 320, 460 320 S 530 160, 590 160 '
         'S 660 310, 720 290 S 790 240, 834 242" fill="none" stroke="url(#w)" stroke-width="22" '
         'stroke-linecap="round" filter="url(#g)"/>')
@@ -44,14 +48,17 @@ def main():
     art = None
     if '--title-art' in argv:
         import re
-        art = re.search(r' d="([^"]+)"', open(os.path.join(ICON, 'UA25-title.svg')).read()).group(1)
+        svg = open(os.path.join(ICON, 'UA25-title.svg')).read()
+        title_d = re.search(r'id="title" d="([^"]+)"', svg).group(1)
+        speed = ''.join(SPEED.format(d) for d in re.findall(r'class="speed" d="([^"]+)"', svg))
+        art = (speed, title_d)
         argv.remove('--title-art')
     wave = '--no-wave' not in argv
     args = [a for a in argv if not a.startswith('--')]
     if len(args) != 1: sys.exit(__doc__)
     with tempfile.TemporaryDirectory() as t:
         bg_svg, bg, cut, full = (os.path.join(t, n) for n in ('bg.svg', 'bg.png', 'cut.png', 'full.png'))
-        open(bg_svg, 'w').write(BG.replace('WAVE', TITLE_ART.format(art) if art else TITLE.format(title) if title else WAVE if wave else ''))
+        open(bg_svg, 'w').write(BG.replace('WAVE', TITLE_ART.format(*art) if art else TITLE.format(title) if title else WAVE if wave else ''))
         run('rsvg-convert', '-w', '1024', '-h', '1024', bg_svg, '-o', bg)
         # remove the flat background by flood-filling from all four corners
         corner = subprocess.run([IM, args[0], '-format', '%[pixel:p{0,0}]', 'info:'],
