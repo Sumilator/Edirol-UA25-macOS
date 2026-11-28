@@ -19,7 +19,7 @@ ICON = os.path.join(ROOT, 'app', 'icon')
 IM = 'magick' if subprocess.run(['which', 'magick'], capture_output=True).returncode == 0 else 'convert'
 
 BG = '''<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024">
-<defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7cc8f4"/><stop offset="1" stop-color="#2f8fdc"/></linearGradient>
+<defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4f7fc4"/><stop offset="0.55" stop-color="#9dbfe6"/><stop offset="1" stop-color="#f0cfb4"/></linearGradient>
 <linearGradient id="w" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#35d0ff"/><stop offset="1" stop-color="#8a7dff"/></linearGradient>
 <linearGradient id="sl" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#2db84d" stop-opacity="0"/><stop offset="1" stop-color="#2db84d" stop-opacity="1"/></linearGradient>
 <linearGradient id="tg" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#e3261f"/><stop offset="0.05" stop-color="#e3261f"/><stop offset="0.16" stop-color="#f2971b"/><stop offset="0.27" stop-color="#f7d11e"/><stop offset="0.36" stop-color="#e4d625"/><stop offset="0.47" stop-color="#2db84d"/><stop offset="1" stop-color="#1f9e45"/></linearGradient>
