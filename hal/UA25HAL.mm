@@ -104,7 +104,9 @@ static Timing ComputeTiming(UInt32 rate, const Settings& s) {
     if (s.lowLatency) {
         // Late fill: transfers are queued 40 ms ahead and filled 3 ms (+ buffer step) before
         // the bus, so the HAL must have written a frame by then (+4 ms margin as above).
-        t.lateFill = 1; t.queueAhead = 100;   // deep queue: rides out ~100 ms system stalls t.fillLead = 2 + (UInt32)std::ceil(kBufferStepMs[idx] / 2.0);
+        t.lateFill = 1;
+        t.queueAhead = 100;                                         // deep queue: rides out ~100 ms system stalls
+        t.fillLead = 2 + (UInt32)std::ceil(kBufferStepMs[idx] / 2.0);   // step 6 (7 ms) -> 6 ms
         t.outSafety = (UInt32)std::ceil((t.fillLead + t.outK + margin) * msF);
     }
     // Capture: 4 ms transfers. Data reaches us one transfer later plus completion delivery
