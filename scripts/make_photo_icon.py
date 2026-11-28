@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Build a local-only app icon from a photo of the UA-25.
 
-    python3 scripts/make_photo_icon.py ~/Pictures/ua25.png [--no-wave | --title UA-25]
+    python3 scripts/make_photo_icon.py ~/Pictures/ua25.png [--no-wave | --title UA-25 | --title-art]
+
+--title-art uses app/icon/UA25-title.svg (scripts/make_title_art.py): upright U leaning into an italic A.
 
 Writes app/icon/AppIcon.local.icns, which is git-ignored and which the Makefile
 uses in place of AppIcon.icns. Delete it to go back to the drawn icon.
@@ -27,6 +29,7 @@ WAVE</svg>'''
 TITLE = ('<text transform="translate(512 312) scale(1.25 1)" text-anchor="middle" '
          'font-family="Helvetica Neue, Helvetica, TeX Gyre Heros, Arial" font-weight="bold" '
          'font-style="italic" font-size="170" letter-spacing="4" fill="url(#tg)" filter="url(#g)">{}</text>')
+TITLE_ART = ('<path transform="translate(512 312)" fill="url(#tg)" filter="url(#g)" d="{}"/>')
 WAVE = ('<path d="M190 250 C 240 250, 260 170, 320 170 S 400 320, 460 320 S 530 160, 590 160 '
         'S 660 310, 720 290 S 790 240, 834 242" fill="none" stroke="url(#w)" stroke-width="22" '
         'stroke-linecap="round" filter="url(#g)"/>')
@@ -38,12 +41,17 @@ def main():
     title = None
     if '--title' in argv:
         i = argv.index('--title'); title = argv[i + 1]; del argv[i:i + 2]
+    art = None
+    if '--title-art' in argv:
+        import re
+        art = re.search(r' d="([^"]+)"', open(os.path.join(ICON, 'UA25-title.svg')).read()).group(1)
+        argv.remove('--title-art')
     wave = '--no-wave' not in argv
     args = [a for a in argv if not a.startswith('--')]
     if len(args) != 1: sys.exit(__doc__)
     with tempfile.TemporaryDirectory() as t:
         bg_svg, bg, cut, full = (os.path.join(t, n) for n in ('bg.svg', 'bg.png', 'cut.png', 'full.png'))
-        open(bg_svg, 'w').write(BG.replace('WAVE', TITLE.format(title) if title else WAVE if wave else ''))
+        open(bg_svg, 'w').write(BG.replace('WAVE', TITLE_ART.format(art) if art else TITLE.format(title) if title else WAVE if wave else ''))
         run('rsvg-convert', '-w', '1024', '-h', '1024', bg_svg, '-o', bg)
         # remove the flat background by flood-filling from all four corners
         corner = subprocess.run([IM, args[0], '-format', '%[pixel:p{0,0}]', 'info:'],
@@ -51,7 +59,7 @@ def main():
         run(IM, args[0], '-alpha', 'set', '-bordercolor', corner, '-border', '2',
             '-fuzz', '2%', '-fill', 'none', '-draw', 'color 0,0 floodfill', '-shave', '2x2',
             '-trim', '+repage', '-resize', '800x620', cut)
-        gravity_off = '+0+50' if (wave or title) else '+0+0'
+        gravity_off = '+0+50' if (wave or title or art) else '+0+0'
         run(IM, bg, '(', cut, '(', '+clone', '-background', 'black', '-shadow', '60x16+0+18', ')',
             '+swap', '-background', 'none', '-layers', 'merge', '+repage', ')',
             '-gravity', 'center', '-geometry', gravity_off, '-composite',
