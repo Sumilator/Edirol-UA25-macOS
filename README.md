@@ -151,6 +151,7 @@ hal/                   CoreAudio AudioServerPlugIn (UA25.driver)
 midi/                  CoreMIDI driver (UA25MIDI.plugin)
 tool/ua25tool.mm       bench/diagnostic tool
 ctl/ua25ctl.cpp        driver settings CLI
+app/                   UA-25 Driver Settings app (replacement for Roland's prefpane)
 tests/core_tests.cpp   unit tests (run anywhere)
 docs/PROTOCOL.md       reverse-engineering notes
 ```
