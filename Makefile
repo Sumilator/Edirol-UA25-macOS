@@ -45,9 +45,10 @@ $(BUILD)/ua25ctl: ctl/ua25ctl.cpp common/ua25_core.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -o $@ ctl/ua25ctl.cpp -framework CoreAudio -framework CoreFoundation
 	codesign --force --sign "$(strip $(SIGN))" --timestamp=none $@
 
-$(APP): app/UA25Settings.mm app/Info.plist common/ua25_core.h | $(BUILD)
-	mkdir -p $@/Contents/MacOS
+$(APP): app/UA25Settings.mm app/Info.plist app/icon/AppIcon.icns common/ua25_core.h | $(BUILD)
+	mkdir -p $@/Contents/MacOS $@/Contents/Resources
 	cp app/Info.plist $@/Contents/Info.plist
+	cp app/icon/AppIcon.icns $@/Contents/Resources/AppIcon.icns
 	$(CXX) $(CXXFLAGS) $(OBJCFLAGS) -o $@/Contents/MacOS/UA25Settings app/UA25Settings.mm -framework Cocoa -framework CoreAudio
 	codesign --force --sign "$(strip $(SIGN))" --timestamp=none $@
 
