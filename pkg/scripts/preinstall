@@ -1,0 +1,5 @@
+#!/bin/sh
+# Remove any previous UA25-Native copy so no stale files survive an upgrade.
+rm -rf /Library/Audio/Plug-Ins/HAL/UA25.driver "/Library/Audio/MIDI Drivers/UA25MIDI.plugin"
+rm -rf "/Applications/UA-25 Driver Settings.app"
+exit 0

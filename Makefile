@@ -63,7 +63,10 @@ install: all
 uninstall:
 	./scripts/uninstall.sh
 
+pkg: all
+	./pkg/build-pkg.sh
+
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all test install uninstall clean
+.PHONY: all test install uninstall pkg clean

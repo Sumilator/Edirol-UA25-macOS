@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+    <title>UA-25 Driver @VERSION@</title>
+    <welcome file="welcome.html" mime-type="text/html"/>
+    <license file="LICENSE.txt"/>
+    <conclusion file="conclusion.html" mime-type="text/html"/>
+    <options customize="never" require-scripts="true" hostArchitectures="arm64,x86_64"/>
+    <domains enable_localSystem="true"/>
+    <os-version min="11.0"/>
+    <choices-outline><line choice="default"/></choices-outline>
+    <choice id="default" title="UA-25 Driver"><pkg-ref id="com.sumilator.ua25.driver"/></choice>
+    <pkg-ref id="com.sumilator.ua25.driver" version="@VERSION@" onConclusion="none">UA25-component.pkg</pkg-ref>
+</installer-gui-script>

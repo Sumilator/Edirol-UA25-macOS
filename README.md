@@ -1,3 +1,5 @@
+<img src="app/icon/AppIcon-preview.png" width="128" align="right" alt="UA-25 Driver icon">
+
 # Edirol-UA25-macOS (UA25-Native)
 
 A native (Apple Silicon and Intel) macOS driver for the **Roland/EDIROL UA-25 in ADVANCE
@@ -18,6 +20,20 @@ reduced security, no SIP changes. Licence: MIT.
 
 How the protocol was recovered, with every constant traced to Roland's binaries:
 [`docs/PROTOCOL.md`](docs/PROTOCOL.md).
+
+## Install (no Terminal needed)
+
+1. **[Download UA-25-Driver.pkg](https://github.com/Sumilator/Edirol-UA25-macOS/releases/latest/download/UA-25-Driver.pkg)** and double-click it.
+2. The installer isn't signed with an Apple Developer ID, so the first time macOS says it
+   can't verify it. Click **Done**, open **System Settings → Privacy & Security**, scroll down
+   and click **Open Anyway** next to UA-25-Driver.pkg, then enter your password.
+3. Follow the installer. When it's finished, set the **ADVANCE** switch on the back of the
+   UA-25 to on and plug it in (or unplug and reconnect it).
+4. Choose **UA-25** as the input and output in your music app or in System Settings → Sound.
+   **UA-25 Driver Settings** is in Applications.
+
+To remove it, run [UA-25-Driver-Uninstall.pkg](https://github.com/Sumilator/Edirol-UA25-macOS/releases/latest/download/UA-25-Driver-Uninstall.pkg) the same way.
+Universal (Apple Silicon and Intel), macOS 11 or later. Building from source is below.
 
 ## Status
 
@@ -152,8 +168,9 @@ midi/                  CoreMIDI driver (UA25MIDI.plugin)
 tool/ua25tool.mm       bench/diagnostic tool
 ctl/ua25ctl.cpp        driver settings CLI
 app/                   UA-25 Driver Settings app (replacement for Roland's prefpane)
-app/icon/              app icon (AppIcon.svg source; rebuild .icns with scripts/make_icon.py;
-                       scripts/make_photo_icon.py PHOTO makes a local-only photo icon)
+app/icon/              app icon: photo of the author's UA-25 + UA25-title.svg lettering
+                       (scripts/make_photo_icon.py, scripts/make_title_art.py); AppIcon.svg = drawn alternative
+pkg/                   installer packages (make pkg) and the GitHub release workflow
 tests/core_tests.cpp   unit tests (run anywhere)
 docs/PROTOCOL.md       reverse-engineering notes
 ```

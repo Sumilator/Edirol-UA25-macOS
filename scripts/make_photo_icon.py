@@ -9,7 +9,9 @@ Writes app/icon/AppIcon.local.icns, which is git-ignored and which the Makefile
 uses in place of AppIcon.icns. Delete it to go back to the drawn icon.
 A plain white (or other flat) background works best; it is cut away.
 Needs ImageMagick and rsvg-convert (brew install imagemagick librsvg).
-Keep third-party product photos out of the public repo.
+--default writes app/icon/AppIcon.icns (the committed icon) instead.
+The committed icon is: app/icon/ua25-front.png --title-art --default
+(the photo is the author's own; keep other people's photos out of the public repo).
 """
 import os, struct, subprocess, sys, tempfile
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
@@ -46,27 +48,45 @@ def main():
     if '--title' in argv:
         i = argv.index('--title'); title = argv[i + 1]; del argv[i:i + 2]
     art = None
+    import re
     if '--title-art' in argv:
-        import re
-        svg = open(os.path.join(ICON, 'UA25-title.svg')).read()
+        svg = svg_text = open(os.path.join(ICON, 'UA25-title.svg')).read()
         title_d = re.search(r'id="title" d="([^"]+)"', svg).group(1)
         speed = ''.join(SPEED.format(o, d) for o, d in re.findall(r'class="speed" opacity="([^"]+)" d="([^"]+)"', svg))
         art = (speed, title_d)
         argv.remove('--title-art')
+    default = '--default' in argv     # write the repo's AppIcon.icns instead of the local one
     wave = '--no-wave' not in argv
     args = [a for a in argv if not a.startswith('--')]
     if len(args) != 1: sys.exit(__doc__)
     with tempfile.TemporaryDirectory() as t:
         bg_svg, bg, cut, full = (os.path.join(t, n) for n in ('bg.svg', 'bg.png', 'cut.png', 'full.png'))
-        open(bg_svg, 'w').write(BG.replace('WAVE', TITLE_ART.format(*art) if art else TITLE.format(title) if title else WAVE if wave else ''))
-        run('rsvg-convert', '-w', '1024', '-h', '1024', bg_svg, '-o', bg)
-        # remove the flat background by flood-filling from all four corners
+        # remove the flat background by flood-filling from the corner (transparent input is fine)
         corner = subprocess.run([IM, args[0], '-format', '%[pixel:p{0,0}]', 'info:'],
                                 capture_output=True, text=True, check=True).stdout.strip()
         run(IM, args[0], '-alpha', 'set', '-bordercolor', corner, '-border', '2',
             '-fuzz', '2%', '-fill', 'none', '-draw', 'color 0,0 floodfill', '-shave', '2x2',
             '-trim', '+repage', '-resize', '800x620', cut)
-        gravity_off = '+0+50' if (wave or title or art) else '+0+0'
+        h = int(subprocess.run([IM, cut, '-format', '%h', 'info:'], capture_output=True,
+                               text=True, check=True).stdout)
+        if art or title:
+            # centre lettering + unit as one group: cap height, a gap, then the unit
+            if art:
+                vb = re.search(r'viewBox="[^"]*?([-\d.]+) ([-\d.]+)"', svg_text).group(2)
+                cap = float(vb) - 40
+            else:
+                cap = 0.72 * 170
+            gap = 60
+            top = 512 - (cap + gap + h) / 2
+            baseline = top + cap
+            gravity_off = '%+d%+d' % (0, round(baseline + gap + h / 2 - 512))
+        else:
+            baseline = 312
+            gravity_off = '+0+50' if wave else '+0+0'
+        layer = (TITLE_ART.format(*art) if art else TITLE.format(title) if title
+                 else WAVE if wave else '').replace('translate(512 312)', 'translate(512 %d)' % round(baseline))
+        open(bg_svg, 'w').write(BG.replace('WAVE', layer))
+        run('rsvg-convert', '-w', '1024', '-h', '1024', bg_svg, '-o', bg)
         run(IM, bg, '(', cut, '(', '+clone', '-background', 'black', '-shadow', '60x16+0+18', ')',
             '+swap', '-background', 'none', '-layers', 'merge', '+repage', ')',
             '-gravity', 'center', '-geometry', gravity_off, '-composite',
@@ -81,9 +101,9 @@ def main():
                 run(IM, full, '-filter', 'Lanczos', '-resize', f'{s}x{s}', png)
             d = open(png, 'rb').read()
             body += tag.encode() + struct.pack('>I', len(d) + 8) + d
-        out = os.path.join(ICON, 'AppIcon.local.icns')
+        out = os.path.join(ICON, 'AppIcon.icns' if default else 'AppIcon.local.icns')
         open(out, 'wb').write(b'icns' + struct.pack('>I', len(body) + 8) + body)
-        run(IM, full, '-resize', '512x512', os.path.join(ICON, 'AppIcon.local-preview.png'))
+        run(IM, full, '-resize', '512x512', os.path.join(ICON, 'AppIcon-preview.png' if default else 'AppIcon.local-preview.png'))
     print('wrote', os.path.normpath(out), '- run make (and sudo make install) to use it')
 
 main()

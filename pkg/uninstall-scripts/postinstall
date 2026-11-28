@@ -1,0 +1,9 @@
+#!/bin/sh
+# Payload-free "installer" that removes UA25-Native.
+rm -rf /Library/Audio/Plug-Ins/HAL/UA25.driver "/Library/Audio/MIDI Drivers/UA25MIDI.plugin"
+rm -rf "/Applications/UA-25 Driver Settings.app"
+rm -f /usr/local/bin/ua25tool /usr/local/bin/ua25ctl
+pkgutil --forget com.sumilator.ua25.driver >/dev/null 2>&1
+killall "Audio MIDI Setup" 2>/dev/null
+launchctl kickstart -k system/com.apple.audio.coreaudiod 2>/dev/null || killall coreaudiod 2>/dev/null
+exit 0

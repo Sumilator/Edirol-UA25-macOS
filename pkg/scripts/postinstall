@@ -1,0 +1,7 @@
+#!/bin/sh
+# Make coreaudiod load the new driver. Never kill MIDIServer: launchd then throttles its
+# relaunch and MIDI apps hang; it picks up the new driver the next time it starts.
+chown -R root:wheel /Library/Audio/Plug-Ins/HAL/UA25.driver "/Library/Audio/MIDI Drivers/UA25MIDI.plugin" 2>/dev/null
+killall "Audio MIDI Setup" 2>/dev/null
+launchctl kickstart -k system/com.apple.audio.coreaudiod 2>/dev/null || killall coreaudiod 2>/dev/null
+exit 0

@@ -1,0 +1,36 @@
+name: Build installer
+
+# Push a tag like v0.1.22 to publish a release with the installer attached.
+# "Run workflow" on the Actions tab builds one without releasing (download it from the run).
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build (universal arm64 + x86_64)
+        run: make
+      - name: Unit tests
+        run: make test
+      - name: Installer packages
+        run: ./pkg/build-pkg.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: UA-25-Driver
+          path: |
+            build/UA-25-Driver.pkg
+            build/UA-25-Driver-Uninstall.pkg
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" build/UA-25-Driver.pkg build/UA-25-Driver-Uninstall.pkg \
+            --title "UA-25 Driver ${GITHUB_REF_NAME#v}" --notes-file pkg/RELEASE_NOTES.md
