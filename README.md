@@ -177,11 +177,29 @@ docs/PROTOCOL.md       reverse-engineering notes
 
 ## Known limits / to do
 
-- Sleep/wake: the driver stops cleanly when the device disappears and republishes it when
-  it comes back. Mid-stream sleep is untested; Roland's readme said to replug.
+- Sleep/wake: tested on 0.1.22. Audio and MIDI resume by themselves after sleeping
+  mid-stream, and unplugging while playing leaves no CPU load behind.
+- **One UA-25 at a time.** The first unit connected is used; a second one in ADVANCE mode is
+  ignored until the first is unplugged and it is replugged. Until multi-unit support lands,
+  switch the second unit's ADVANCE off (macOS's built-in class-compliant driver, 16-bit) and
+  combine the two in an Aggregate Device in Audio MIDI Setup with Drift Correction on.
 - At 96 kHz Roland's code also handles a play-only or record-only descriptor set
   ("96kHz PLAY / REC"). This driver does too (it publishes only the streams that exist),
   but that path is untested.
+
+## Planned: multiple UA-25s — beta testers wanted
+
+Support for several UA-25s at once is planned: one audio device and one MIDI port per unit,
+each with a stable name so your DAW remembers which is which, and a unit picker in
+UA-25 Driver Settings. It won't be released until it has been tested on real hardware.
+
+**If you have two or more UA-25s and would like to help test, please
+[open an issue](https://github.com/Sumilator/Edirol-UA25-macOS/issues/new?title=Beta%20tester%3A%20multiple%20UA-25s)**
+saying how many units you have, your Mac model and macOS version, and whether they have
+the same firmware (System Information → USB → UA-25 → **Version**).
+
+Reports are also welcome from anyone running the driver on an **Intel Mac**, or at
+**44.1 kHz or 96 kHz** — those haven't been tested yet.
 
 ## Credits
 
