@@ -2,3 +2,4 @@ build/
 *.o
 .DS_Store
 *.zip
+app/icon/AppIcon.local*

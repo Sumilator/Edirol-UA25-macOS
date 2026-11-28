@@ -16,6 +16,8 @@ HAL   = $(BUILD)/UA25.driver
 MIDI  = $(BUILD)/UA25MIDI.plugin
 TOOLS = $(BUILD)/ua25tool $(BUILD)/ua25ctl
 APP   = $(BUILD)/UA25Settings.app
+# a local photo icon (scripts/make_photo_icon.py, git-ignored) wins over the drawn one
+ICNS  = $(if $(wildcard app/icon/AppIcon.local.icns),app/icon/AppIcon.local.icns,app/icon/AppIcon.icns)
 
 COMMON_SRC = common/UA25USB.mm
 COMMON_HDR = common/UA25USB.h common/ua25_core.h
@@ -45,10 +47,10 @@ $(BUILD)/ua25ctl: ctl/ua25ctl.cpp common/ua25_core.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -o $@ ctl/ua25ctl.cpp -framework CoreAudio -framework CoreFoundation
 	codesign --force --sign "$(strip $(SIGN))" --timestamp=none $@
 
-$(APP): app/UA25Settings.mm app/Info.plist app/icon/AppIcon.icns common/ua25_core.h | $(BUILD)
+$(APP): app/UA25Settings.mm app/Info.plist $(ICNS) common/ua25_core.h | $(BUILD)
 	mkdir -p $@/Contents/MacOS $@/Contents/Resources
 	cp app/Info.plist $@/Contents/Info.plist
-	cp app/icon/AppIcon.icns $@/Contents/Resources/AppIcon.icns
+	cp $(ICNS) $@/Contents/Resources/AppIcon.icns
 	$(CXX) $(CXXFLAGS) $(OBJCFLAGS) -o $@/Contents/MacOS/UA25Settings app/UA25Settings.mm -framework Cocoa -framework CoreAudio
 	codesign --force --sign "$(strip $(SIGN))" --timestamp=none $@
 
