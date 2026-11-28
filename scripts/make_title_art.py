@@ -19,7 +19,7 @@ FONT = sys.argv[1] if len(sys.argv) > 1 else \
 TEXT = 'UA-25'
 WIDTH = 665            # rendered ink width in icon pixels (1024 canvas)
 XSCALE = 1.25          # widen like the front-panel lettering
-YSCALE = 1.18          # then make the whole word a little taller (icon proportion)
+YSCALE = 1.14          # then make the whole word a little taller (icon proportion)
 TRACK = 0.02           # extra letter spacing, fraction of em
 # one slant per letter (a varying slant inside a letter fans it out and reads as
 # tipping towards the viewer): upright U, italic A, accelerating to the 5
