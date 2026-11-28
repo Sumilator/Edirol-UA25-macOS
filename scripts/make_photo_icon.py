@@ -66,7 +66,7 @@ def main():
                                 capture_output=True, text=True, check=True).stdout.strip()
         run(IM, args[0], '-alpha', 'set', '-bordercolor', corner, '-border', '2',
             '-fuzz', '2%', '-fill', 'none', '-draw', 'color 0,0 floodfill', '-shave', '2x2',
-            '-trim', '+repage', '-resize', '800x620', cut)
+            '-trim', '+repage', '-resize', '740x620', cut)
         h = int(subprocess.run([IM, cut, '-format', '%h', 'info:'], capture_output=True,
                                text=True, check=True).stdout)
         if art or title:
