@@ -23,6 +23,18 @@ reduced security, no SIP changes. Licence: MIT.
 How the protocol was recovered, with every constant traced to Roland's binaries:
 [`docs/PROTOCOL.md`](docs/PROTOCOL.md).
 
+## Advance Mode
+
+The UA-25 has a rear-panel ADVANCE switch that chooses between two ways of working. With it
+off, the unit is a standard class-compliant device that any OS can use without a driver, but
+Roland limited that mode to 16-bit at 44.1 kHz only, ignoring the sample-rate switch, with no
+MIDI. With it on, the unit needs Roland's own driver and runs as Roland intended: 24-bit audio
+at 44.1, 48 or 96 kHz, working MIDI IN/OUT, and low-latency driver settings. Roland's manual
+recommended this mode for serious recording, describing it as giving high quality and stable
+timing, and steered users of ASIO, MIDI and 24-bit software towards it. Roland's last Mac
+driver for ADVANCE mode was 1.0.1 for OS X 10.9, and it no longer loads on modern macOS,
+which left the switch useless on current Macs. This project brings it back.
+
 ## Install (no Terminal needed)
 
 1. **[Download UA-25-Driver.pkg](https://github.com/Sumilator/Edirol-UA25-macOS/releases/latest/download/UA-25-Driver.pkg)** and double-click it.
@@ -183,8 +195,9 @@ docs/PROTOCOL.md       reverse-engineering notes
   mid-stream, and unplugging while playing leaves no CPU load behind.
 - **One UA-25 at a time.** The first unit connected is used; a second one in ADVANCE mode is
   ignored until the first is unplugged and it is replugged. Until multi-unit support lands,
-  switch the second unit's ADVANCE off (macOS's built-in class-compliant driver, 16-bit) and
-  combine the two in an Aggregate Device in Audio MIDI Setup with Drift Correction on.
+  switch the second unit's ADVANCE off (macOS's built-in class-compliant driver: 16-bit,
+  44.1 kHz only, no MIDI) and combine the two in an Aggregate Device in Audio MIDI Setup with
+  Drift Correction on. The ADVANCE unit must then also run at 44.1 kHz.
 - At 96 kHz Roland's code also handles a play-only or record-only descriptor set
   ("96kHz PLAY / REC"). This driver does too (it publishes only the streams that exist),
   but that path is untested.
