@@ -5,6 +5,7 @@
 #include "UA25USB.h"
 #include <mach/mach_time.h>
 #include <atomic>
+#include <memory>
 #include <mutex>
 #include <vector>
 #include <unistd.h>
@@ -698,6 +699,8 @@ struct MidiPort::Impl {
     std::atomic<bool> closing{false};
     std::mutex txLock;
     UsbMidiEncoder enc;
+    int errRun = 0;                                    // consecutive receive errors (touched only on q)
+    std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
 
     void submitRx(size_t i) {
         if (closing) return;
@@ -712,11 +715,26 @@ struct MidiPort::Impl {
             uint8_t midi[256];
             size_t n = UsbMidiDecode((const uint8_t*)rxBufs[i].mutableBytes, std::min<NSUInteger>(bytes, rxBufs[i].length), midi, sizeof midi);
             if (n && rx) rx(midi, n, now);
-        } else if (status != kIOReturnSuccess && status != kIOReturnAborted) {
+            errRun = 0;
+        } else if (status == kIOReturnSuccess) {
+            errRun = 0;
+        } else if (status == kIOReturnAborted) {
+            return;                                    // pipe closed
+        } else if (status == kIOReturnNoDevice || status == kIOReturnNotAttached || status == kIOReturnOffline) {
+            return;                                    // device gone: wait for the removal notification
+        } else {
             NSError* e = nil;
             [pIn clearStallWithError:&e];
+            // Back off on persistent errors (sleep, flaky hub) so a sick device can't
+            // spin a CPU core or flood the bus the user's other USB devices share.
+            if (++errRun > 3) {
+                int64_t ms = std::min<int64_t>(1000, 10LL << std::min(errRun - 4, 7));
+                auto a = alive;
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, ms * NSEC_PER_MSEC), q, ^{ if (*a) this->submitRx(i); });
+                return;
+            }
         }
-        if (status != kIOReturnAborted) submitRx(i);
+        submitRx(i);
     }
 };
 
@@ -732,6 +750,7 @@ bool MidiPort::Open(const DeviceSummary& dev, const ConfigInfo& cfg, std::functi
         d->q = dispatch_queue_create("com.sumilator.ua25.midi", a);
     }
     d->closing = false;
+    d->alive = std::make_shared<std::atomic<bool>>(true); d->errRun = 0;
     d->rx = std::move(rx);
     NSError* e = nil;
     d->iface = OpenInterface(dev, cfg.midi.ifNum, d->q, err);
@@ -761,6 +780,7 @@ bool MidiPort::Open(const DeviceSummary& dev, const ConfigInfo& cfg, std::functi
 void MidiPort::Close() {
     if (!d->iface) return;
     d->closing = true;
+    if (d->alive) *d->alive = false;
     NSError* e = nil;
     if (d->pIn)  [d->pIn abortWithOption:IOUSBHostAbortOptionSynchronous error:&e];
     if (d->pOut) [d->pOut abortWithOption:IOUSBHostAbortOptionSynchronous error:&e];
