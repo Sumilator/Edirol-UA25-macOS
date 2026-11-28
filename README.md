@@ -108,8 +108,8 @@ up as 0582:0073, which macOS already supports (16-bit / 44.1 kHz, no MIDI).
      The smallest values that give zero resyncs over a few minutes set the CoreAudio
      driver's defaults.
 3. **Playback:** `build/ua25tool tone 10 1000 -20`. You should hear a clean 1 kHz tone on
-   both outputs. On the HP 8903A this is the place to check THD+N and level, before
-   CoreAudio is involved at all.
+   both outputs. With an audio analyser, this is the place to check THD+N and level,
+   before CoreAudio is involved at all.
 4. **Capture:** `build/ua25tool record test.wav 10`, then inspect the 24-bit file.
 5. **Round-trip latency:** loop OUTPUT → INPUT with a cable, then run
    `build/ua25tool loopback`. It prints the measured round trip next to Roland's latency
